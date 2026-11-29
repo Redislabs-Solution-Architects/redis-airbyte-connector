@@ -8,3 +8,6 @@
   release's Go toolchain requirements in Docker, wheel builds and CI.
 - Rebuild and validate the native artifacts after driver upgrades. Keep historical
   validation records tied to the revision actually tested.
+- Connector versions match the bundled driver version (Redis ADBC vX.Y.Z ships as
+  connector vX.Y.Z). `scripts/driver_release.py` performs the bump, and the
+  nightly `driver-release.yml` workflow validates and releases it.

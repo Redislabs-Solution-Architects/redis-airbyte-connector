@@ -172,10 +172,17 @@ jobs:
           docker cp "$container:/app/source_redis_adbc/libadbc_driver_redis.so" source_redis_adbc/
           docker cp "$container:/app/source_redis_adbc/native-LICENSE" source_redis_adbc/
           docker rm "$container"
+      # Automated driver bumps cannot edit workflow files, so read the Go pin from the Dockerfile.
+      - id: go
+        if: runner.os == 'macOS'
+        run: |
+          version=$(sed -nE 's/^FROM golang:([0-9.]+)-bookworm@.*/\1/p' Dockerfile)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v7.1.0
         if: runner.os == 'macOS'
         with:
-          go-version: '1.27.4'
+          go-version: ${{ steps.go.outputs.version }}
           cache: false
       - if: runner.os == 'macOS'
         run: python scripts/build_native.py
