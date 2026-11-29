@@ -1,0 +1,186 @@
+name: Nightly driver release
+# Releases the connector when a newer stable Redis ADBC release passes every release gate.
+# Connector versions match the driver: Redis ADBC vX.Y.Z is released as connector vX.Y.Z.
+on:
+  schedule:
+    - cron: '23 8 * * *'  # 00:23 US Pacific standard time
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Release when validation passes (false only validates the bump)
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: driver-release
+  cancel-in-progress: false
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      update: ${{ steps.bump.outputs.update }}
+      tag: ${{ steps.bump.outputs.tag }}
+      driver_version: ${{ steps.bump.outputs.driver_version }}
+      driver_ref: ${{ steps.bump.outputs.driver_ref }}
+      go_version: ${{ steps.bump.outputs.go_version }}
+      branch: ${{ steps.push.outputs.branch }}
+      sha: ${{ steps.push.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.14'
+      - id: bump
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/driver_release.py
+      - id: push
+        if: steps.bump.outputs.update == 'true'
+        env:
+          TAG: ${{ steps.bump.outputs.tag }}
+          DRIVER_VERSION: ${{ steps.bump.outputs.driver_version }}
+        run: |
+          branch="automation/redis-adbc-$DRIVER_VERSION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit --all --message "Release $TAG with Redis ADBC $DRIVER_VERSION"
+          # Replaces the candidate left by an earlier failed night.
+          git push --force origin "HEAD:refs/heads/$branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  validate:
+    needs: bump
+    if: needs.bump.outputs.update == 'true'
+    uses: ./.github/workflows/validate.yml
+    with:
+      ref: ${{ needs.bump.outputs.sha }}
+      build_wheels: true
+  release:
+    needs: [bump, validate]
+    if: github.event_name == 'schedule' || inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: write
+      actions: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ needs.bump.outputs.sha }}
+      TAG: ${{ needs.bump.outputs.tag }}
+      BRANCH: ${{ needs.bump.outputs.branch }}
+      DRIVER_VERSION: ${{ needs.bump.outputs.driver_version }}
+      DRIVER_REF: ${{ needs.bump.outputs.driver_ref }}
+      GO_VERSION: ${{ needs.bump.outputs.go_version }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.bump.outputs.sha }}
+          fetch-depth: 0
+      - name: Fast-forward main to the tested commit and tag it
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # Refused unless it is a fast-forward; if main moved, the next night retests on the new main.
+          git push origin "$SHA:refs/heads/main"
+          if git rev-parse --quiet --verify "refs/tags/$TAG" > /dev/null; then
+            test "$(git rev-parse "$TAG^{commit}")" = "$SHA"
+          else
+            git tag --annotate "$TAG" --message "Release ${TAG#v}" "$SHA"
+            git push origin "refs/tags/$TAG"
+          fi
+          git push origin --delete "$BRANCH" || true
+      - name: Create the draft release
+        run: |
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --draft --verify-tag --generate-notes --title "$TAG — Redis ADBC $DRIVER_VERSION" \
+              --notes "Bundles [Redis ADBC $DRIVER_VERSION](https://github.com/redis/redis-adbc-driver/releases/tag/$DRIVER_VERSION) (\`$DRIVER_REF\`), built with Go $GO_VERSION. Commit \`$SHA\` passed the [nightly validation]($RUN_URL) before publication."
+          fi
+      # Pushes made with GITHUB_TOKEN start no workflows, so the tag push above cannot start publishing.
+      # Dispatch it instead: PyPI Trusted Publishing only accepts publish.yml.
+      - name: Publish the tested commit
+        run: |
+          output=$(gh workflow run publish.yml --ref main -f tag="$TAG" -f publish=true)
+          echo "$output"
+          run=$(grep -oE 'actions/runs/[0-9]+' <<< "$output" | head -n1 | cut -d/ -f3 || true)
+          for attempt in $(seq 30); do
+            test -n "$run" && break
+            sleep 10
+            run=$(gh run list --workflow publish.yml --event workflow_dispatch --commit "$SHA" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          done
+          test -n "$run"
+          echo "Publish run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
+          if ! gh run watch "$run" --exit-status --interval 60 > /dev/null; then
+            gh run view "$run"
+            exit 1
+          fi
+      - name: Refresh the documentation site
+        run: gh workflow run docs.yml --ref main
+      - name: Close resolved nightly issues
+        run: |
+          gh issue list --state open --limit 200 --json number,title |
+            jq -r '.[] | select(.title | startswith("Nightly driver release:")) | .number' |
+            while read -r number; do
+              gh issue close "$number" --comment "Released $TAG with Redis ADBC $DRIVER_VERSION in $RUN_URL."
+            done
+  report:
+    needs: [bump, validate, release]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ needs.bump.outputs.sha }}
+      TAG: ${{ needs.bump.outputs.tag }}
+      BRANCH: ${{ needs.bump.outputs.branch }}
+      DRIVER_VERSION: ${{ needs.bump.outputs.driver_version }}
+      RELEASE_RESULT: ${{ needs.release.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Open or update the failure issue
+        run: |
+          if test -n "$DRIVER_VERSION"; then
+            title="Nightly driver release: Redis ADBC $DRIVER_VERSION failed"
+          else
+            title="Nightly driver release: update check failed"
+          fi
+          failed=$(gh run view "$GITHUB_RUN_ID" --json jobs --jq '.jobs[] | select(.conclusion == "failure") | "- [\(.name)](\(.url))"')
+          publish=""
+          if test -n "$SHA"; then
+            publish=$(gh run list --workflow publish.yml --event workflow_dispatch --commit "$SHA" --limit 1 --json url --jq '.[0].url // empty')
+          fi
+          {
+            echo "The [nightly driver release run]($RUN_URL) failed on $(date -u +%Y-%m-%d)."
+            echo
+            if test -n "$SHA"; then
+              echo "Candidate: connector $TAG with [Redis ADBC $DRIVER_VERSION](https://github.com/redis/redis-adbc-driver/releases/tag/$DRIVER_VERSION), commit \`$SHA\` on branch \`$BRANCH\`."
+              echo
+            fi
+            echo "Failed jobs:"
+            echo "${failed:-- see the run}"
+            echo
+            if test "$RELEASE_RESULT" != failure; then
+              echo "Nothing was released and main is unchanged. The next nightly run retries automatically; fix main first if the failure is not transient."
+            elif test -n "$publish"; then
+              echo "Validation passed, but the [Publish release run]($publish) did not finish. Rerun its failed jobs to reuse the tested artifacts; do not start a new publication for $TAG."
+            else
+              echo "Validation passed, but publication did not start. If main moved during validation, the next nightly run retests on the new main; otherwise rerun the failed jobs of this run."
+            fi
+          } > issue.md
+          number=$(gh issue list --state open --limit 200 --json number,title |
+            jq -r --arg title "$title" '.[] | select(.title == $title) | .number' | head -n1)
+          if test -n "$number"; then
+            gh issue comment "$number" --body-file issue.md
+          else
+            gh issue create --title "$title" --body-file issue.md
+          fi

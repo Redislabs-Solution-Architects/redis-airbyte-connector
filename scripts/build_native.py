@@ -11,6 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER_REF = "30a9eefbf13d19b3e3129171f8ecdc5579b852a2"
 DRIVER_VERSION = "v0.0.29"
+GO_VERSION = "1.27.4"
 
 
 def run(*args, **kwargs):
@@ -18,10 +19,13 @@ def run(*args, **kwargs):
 
 
 def main():
-    docker_ref = re.search(r"^ARG REDIS_ADBC_REF=(\w+)$", (ROOT / "Dockerfile").read_text(), re.MULTILINE)
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    docker_ref = re.search(r"^ARG REDIS_ADBC_REF=(\w+)$", dockerfile, re.MULTILINE)
     assert docker_ref and docker_ref.group(1) == DRIVER_REF, "Native driver pins must match"
-    docker_version = re.search(r"^ARG REDIS_ADBC_VERSION=(\S+)$", (ROOT / "Dockerfile").read_text(), re.MULTILINE)
+    docker_version = re.search(r"^ARG REDIS_ADBC_VERSION=(\S+)$", dockerfile, re.MULTILINE)
     assert docker_version and docker_version.group(1) == DRIVER_VERSION, "Native driver versions must match"
+    docker_go = re.search(r"^FROM golang:([\d.]+)-", dockerfile, re.MULTILINE)
+    assert docker_go and docker_go.group(1) == GO_VERSION, "Go toolchain pins must match"
     destination = ROOT / "source_redis_adbc"
     if platform.system() == "Linux":
         # Debian Bookworm fixes the Linux glibc build baseline at 2.36.
@@ -38,7 +42,7 @@ def main():
             run("git", "init", directory)
             run("git", "-C", directory, "fetch", "--depth", "1", "https://github.com/redis/redis-adbc-driver.git", DRIVER_REF)
             run("git", "-C", directory, "checkout", "--detach", "FETCH_HEAD")
-            environment = {**os.environ, "MACOSX_DEPLOYMENT_TARGET": "15.0", "GOTOOLCHAIN": "go1.27.4"}
+            environment = {**os.environ, "MACOSX_DEPLOYMENT_TARGET": "15.0", "GOTOOLCHAIN": f"go{GO_VERSION}"}
             subprocess.run(["make", "build", f"VERSION={DRIVER_VERSION}"], cwd=driver / "go", env=environment, check=True)
             shutil.copyfile(driver / "go/build/libadbc_driver_redis.dylib", destination / "libadbc_driver_redis.dylib")
             shutil.copyfile(driver / "LICENSE", destination / "native-LICENSE")

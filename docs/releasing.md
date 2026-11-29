@@ -38,10 +38,59 @@ again after loading and before pushing. The publisher tags/pushes these images;
 it never rebuilds them. Neither real credentials nor generated fixture
 configurations are uploaded as artifacts.
 
+## Version scheme
+
+Connector versions match the bundled driver: Redis ADBC vX.Y.Z is released as
+connector vX.Y.Z. The earlier v0.1.0–v0.2.1 releases were numbered
+independently; their GitHub releases and tags were removed and their PyPI files
+yanked, so unpinned installs resolve to driver-matched releases. A connector-only
+change ships with the next driver release.
+
+## Nightly driver releases
+
+`Nightly driver release` (`.github/workflows/driver-release.yml`) runs every
+night at 08:23 UTC and can be started manually. It:
+
+1. Runs `scripts/driver_release.py`, which compares the upstream latest stable
+   release with the Dockerfile pin and exits when they match. For a newer
+   release it pins the tag's commit in `Dockerfile` and `scripts/build_native.py`,
+   updates the integration version assertion, README and current-state docs, and
+   sets every connector version file to the driver version. Historical
+   validation records are not rewritten.
+2. Raises the Go pin (Dockerfile image tag and digest, `GO_VERSION` in
+   `scripts/build_native.py`) only when the driver's `go.mod` requires a newer Go.
+   CI reads the macOS Go version from the Dockerfile.
+3. Commits the bump to `automation/redis-adbc-vX.Y.Z` and runs the full
+   `Validate candidate artifacts` workflow on it, including all native wheels.
+4. If every gate passes, fast-forwards `main` to the tested commit, pushes tag
+   `vX.Y.Z`, creates the draft release with the driver commit and validation run,
+   dispatches `Publish release` for the tag and waits for it, then refreshes the
+   documentation site and closes open nightly issues.
+
+Any failure opens an issue titled `Nightly driver release: …`, or comments on
+the open one with the same title. A failure before publication leaves `main`
+unchanged, and the next night retries automatically. The bump also stops with
+an issue when the connector tag already exists, or when the driver's storage
+format differs from the protocol documented in the README. A storage change
+needs a human review of the migration impact and the docs and spec.
+
+If `main` moves while validation runs, the fast-forward is refused and the next
+night retests on the new `main`. If `Publish release` fails, rerun its failed
+jobs as described below rather than starting a new publication. Start a run that
+validates the bump without releasing it with:
+
+```sh
+gh workflow run driver-release.yml -f publish=false
+```
+
+To prepare the same bump locally, run `python scripts/driver_release.py`
+(`--dry-run` only reports it).
+
 ## Start a release
 
 Update the package version, Docker labels, both connector metadata files,
-examples and image-version defaults together. Keep `requirements.lock` synchronized
+examples and image-version defaults together; `scripts/driver_release.py` does
+this for driver upgrades. Keep `requirements.lock` synchronized
 with dependency changes. Merge the passing PR, then push a stable tag matching
 `pyproject.toml`:
 
@@ -140,7 +189,9 @@ Always use the latest stable Redis ADBC release, currently v0.0.29 at
 `30a9eefbf13d19b3e3129171f8ecdc5579b852a2`. Check the upstream latest release
 before dependency updates or connector releases. Pin its commit and version in
 both `Dockerfile` and `scripts/build_native.py`, update the native integration
-version assertion and README, then rebuild and validate the artifacts. Pass the
+version assertion and README, then rebuild and validate the artifacts. Meet the
+driver's `go.mod` Go requirement with the Dockerfile `golang` image and the
+matching `GO_VERSION` in `scripts/build_native.py`. Pass the
 released version to the upstream Makefile so ADBC GetInfo identifies the bundled
 release instead of the Makefile's development default.
 Linux uses Debian Bookworm (glibc 2.36+); macOS ARM64 uses a macOS 15 target.
