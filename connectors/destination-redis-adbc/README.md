@@ -17,7 +17,9 @@ and array-item types remain validated. Numeric-looking source strings remain
 VARCHAR values. Append retries may duplicate partially persisted rows. Overwrite
 keeps prior targets until EOF, but promotion is a sequence of autocommit renames;
 it is not an atomic multi-table transaction, and crashes can require backup
-recovery. Allow one writer per target.
+recovery. Allow one writer per target. With the driver's experimental Flex mode
+(`adbc.redis.flex=true`), Overwrite is refused before any table is created;
+use Append on Redis Flex.
 
 The official acceptance suite checks the spec and successful/failed connections.
 Its source-only suites are inapplicable. Native tests, CLI round trips and actual

@@ -17,6 +17,13 @@ from .protocol import load_message, validate_state
 
 logger = logging.getLogger("airbyte.destination_redis_adbc")
 
+FLEX_OPTION = "adbc.redis.flex"
+
+
+def flex_mode(config):
+    # The driver accepts exactly "true" or "false"; anything else fails at connect.
+    return config.get("database_options", {}).get(FLEX_OPTION) == "true"
+
 
 @dataclass
 class Plan:
@@ -60,6 +67,14 @@ def plans_for(config, catalog):
                 "Only Append and Overwrite destination modes are supported; deduplication and CDC are unsupported."
             )
         overwrite = configured.destination_sync_mode == DestinationSyncMode.overwrite
+        if overwrite and flex_mode(config):
+            # Promotion renames tables. Flex mode rejects ALTER TABLE, and its
+            # rename_rekey row copy is unvalidated here, so refuse before any
+            # connection, table or record rather than after a full load.
+            raise ConnectorError(
+                "Overwrite is unsupported in Redis Flex mode (adbc.redis.flex=true) because promoting staged "
+                "tables requires ALTER TABLE RENAME, which Flex mode rejects. Use Append. No tables were changed."
+            )
         token = uuid.uuid4().hex
         plans[key] = Plan(
             key,

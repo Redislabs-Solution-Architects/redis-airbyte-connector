@@ -258,6 +258,7 @@ unique staging/backup names and observed layout; it cannot detect another writer
 replacing a table under the same name. Process death bypasses this recovery logic.
 Overwrite replaces the table definition and
 indexes; it is intended for dedicated destination tables, not application tables.
+Overwrite is refused in Redis Flex mode; see [Redis Flex](#redis-flex).
 
 The destination is direct Redis ADBC only. A production Flight SQL write path
 and full Airbyte platform job orchestration remain unvalidated.
@@ -282,11 +283,16 @@ connection to a Flex database does not mean the driver supports it.
 The following driver issues were open on December 2, 2026 and limit this
 connector on Flex:
 
-- **Destination Overwrite fails.** Overwrite promotes its staging table with
-  `ALTER TABLE ... RENAME TO`, and Flex mode rejects every `ALTER TABLE` form
-  ([driver #325](https://github.com/redis/redis-adbc-driver/issues/325)). The
-  sync fails at promotion, after all records have been loaded, and no STATE is
-  acknowledged. Use Append on Flex.
+- **Destination Overwrite is refused.** Overwrite promotes its staging table
+  with `ALTER TABLE ... RENAME TO`, and Flex mode rejects `ALTER TABLE`
+  ([driver #325](https://github.com/redis/redis-adbc-driver/issues/325)). With
+  Flex mode set, the destination fails a sync that has any Overwrite stream
+  before it connects, creates a table or reads a record, so no load is
+  wasted and existing targets are untouched. Use Append on Flex. The driver
+  accepts a lone `RENAME TO` on Flex only with `adbc.redis.rename_rekey=true`,
+  which copies every row into a new physical generation. That path is not
+  validated for this connector, so the destination refuses Overwrite with it
+  as well.
 - **Large destination loads can stop or crash.** In the driver's ClickBench runs,
   loads of a 100-million-row table on Redis Software Flex stopped at about
   31 million rows. The causes were managed row-directory memory
