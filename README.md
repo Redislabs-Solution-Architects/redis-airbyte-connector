@@ -269,6 +269,48 @@ created below:
 python3 scripts/enterprise_env.py e2e
 ```
 
+## Redis Flex
+
+This connector has not been validated against Redis Flex. The bundled driver
+supports Flex only through its experimental, opt-in
+[Flex mode](https://github.com/redis/redis-adbc-driver/blob/main/docs/redis-flex-stopgap.md),
+on Redis Software Flex with Search on Flex, RESP3 and noeviction. Redis Cloud
+Flex is untested. Enable the mode on both the source and the destination with
+`"database_options": {"adbc.redis.flex": "true"}`. Without it, a successful
+connection to a Flex database does not mean the driver supports it.
+
+The following driver issues were open on December 2, 2026 and limit this
+connector on Flex:
+
+- **Destination Overwrite fails.** Overwrite promotes its staging table with
+  `ALTER TABLE ... RENAME TO`, and Flex mode rejects every `ALTER TABLE` form
+  ([driver #325](https://github.com/redis/redis-adbc-driver/issues/325)). The
+  sync fails at promotion, after all records have been loaded, and no STATE is
+  acknowledged. Use Append on Flex.
+- **Large destination loads can stop or crash.** In the driver's ClickBench runs,
+  loads of a 100-million-row table on Redis Software Flex stopped at about
+  31 million rows. The causes were managed row-directory memory
+  ([driver #576](https://github.com/redis/redis-adbc-driver/issues/576)) and
+  Search DocTable metadata filling the Flex RAM quota
+  ([driver #577](https://github.com/redis/redis-adbc-driver/issues/577),
+  [RediSearch #12531](https://github.com/RediSearch/RediSearch/issues/12531)). In
+  another run, every row was loaded, but native TAG compaction then aborted the
+  shard ([driver #574](https://github.com/redis/redis-adbc-driver/issues/574)).
+  These runs used the driver's benchmark harness, not this connector, but the
+  destination writes through the same ADBC ingestion path. A 2-million-row
+  pilot completed. Test at production scale before relying on Flex.
+- **Source reads are slower than on RAM databases.** Flex reads walk exact
+  row-ID directories and fetch each HASH, with no Search-side filtering
+  ([driver #636](https://github.com/redis/redis-adbc-driver/issues/636)). Size
+  the URI `read_timeout` for full-table reads. `shared_snapshot` has not been
+  validated on Flex.
+
+The driver also lacks Flex support for `CREATE INDEX`
+([#326](https://github.com/redis/redis-adbc-driver/issues/326)), `SORTABLE`
+fields and aggregate cursors
+([#314](https://github.com/redis/redis-adbc-driver/issues/314)). The connector
+does not depend on these features.
+
 ## Development and validation
 
 ```sh
