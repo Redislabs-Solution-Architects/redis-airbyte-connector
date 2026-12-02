@@ -1,5 +1,31 @@
 # Validation record
 
+## December 2, 2026 Flex Overwrite refusal
+
+Local checks covered the working tree that refuses destination Overwrite in
+Redis Flex mode (`adbc.redis.flex=true`), based on main `49beab2`, which
+merged the README Flex section (#27). The bundled driver
+was not rebuilt; it remains Redis ADBC v0.0.32, commit
+`3fada6f51ed30ed7d0c35f8414b8a3e09dd5ced9`.
+
+The refusal follows the driver's v0.0.32 source rather than a Flex run. In
+Flex mode, the driver rejects every `ALTER TABLE` except a lone `RENAME TO`
+with `adbc.redis.rename_rekey=true`, which copies the table's rows into a new
+physical generation. The connector refuses Overwrite with or without that
+option.
+
+- Python 3.14.10 on macOS ARM64: 208 non-integration tests passed. Five new
+  regressions failed before the change: Overwrite-only and mixed
+  Append/Overwrite catalogs, with and without `rename_rekey`, and the
+  destination `write` entry point. Each must fail before a backend is created
+  or an input message is read. Flex Append and explicit `adbc.redis.flex=false`
+  Overwrite still pass.
+- Undefined-name lint (ruff 0.15.19), metadata checks and a strict MkDocs
+  1.6.1 build passed.
+
+Nothing was run against a Redis Flex or RAM database, and native integration,
+Airbyte acceptance and platform checks were not rerun.
+
 ## November 18, 2026 v0.2.1 preparation
 
 Local checks validated connector commit

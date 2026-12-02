@@ -550,6 +550,63 @@ def test_successful_source_stream_status_traces_allow_overwrite():
     assert any('RENAME TO "items"' in c.args[0] for c in b.cursor.execute.call_args_list)
 
 
+FLEX = {"adbc.redis.flex": "true"}
+
+
+def streams_catalog(*modes):
+    return ConfiguredAirbyteCatalogSerializer.load({"streams": [
+        {
+            "stream": {"name": f"stream_{index}", "namespace": "public",
+                       "json_schema": {"type": "object", "properties": {"id": {"type": "integer"}}},
+                       "supported_sync_modes": ["full_refresh"]},
+            "sync_mode": "full_refresh",
+            "destination_sync_mode": mode,
+        }
+        for index, mode in enumerate(modes)
+    ]})
+
+
+@pytest.mark.parametrize("options", [FLEX, {**FLEX, "adbc.redis.rename_rekey": "true"}])
+@pytest.mark.parametrize("modes", [("overwrite",), ("append", "overwrite")])
+def test_flex_mode_refuses_overwrite_before_connecting_or_reading(options, modes):
+    def unreachable(config):
+        raise AssertionError("Flex Overwrite must be refused before connecting")
+
+    def inputs():
+        raise AssertionError("Flex Overwrite must be refused before reading input")
+        yield
+
+    config = {**CONFIG, "database_options": options}
+    configured = streams_catalog(*modes)
+    with pytest.raises(ConnectorError, match="Overwrite is unsupported in Redis Flex mode") as exc:
+        next(RedisWriter(config, unreachable).write(configured, inputs()))
+    assert "Use Append" in str(exc.value)
+
+
+def test_flex_mode_refusal_through_destination_writes_nothing():
+    backend_factory = Mock(side_effect=AssertionError("no backend may be created"))
+    destination = DestinationRedisAdbc(backend_factory)
+    config = {**CONFIG, "database_options": FLEX}
+    with pytest.raises(ConnectorError, match="Flex mode"):
+        list(destination.write(config, catalog("overwrite"), iter([record(1), state()])))
+    backend_factory.assert_not_called()
+
+
+def test_flex_mode_allows_append():
+    w, b = writer(database_options=FLEX)
+    output = list(w.write(catalog("append"), [record(1), state()]))
+    assert [m.state.data["cursor"] for m in output] == [1]
+    assert b.data[("airbyte", "items")] == [{"id": 1}]
+    assert not any("ALTER TABLE" in c.args[0] for c in b.cursor.execute.call_args_list)
+
+
+def test_explicit_non_flex_mode_keeps_overwrite():
+    w, b = writer(existing=True, database_options={"adbc.redis.flex": "false"})
+    output = list(w.write(catalog("overwrite"), [record(1), state()]))
+    assert len(output) == 1
+    assert b.data[("airbyte", "items")] == [{"id": 1}]
+
+
 def test_destination_cli_spec():
     result = subprocess.run([sys.executable, "-m", "destination_redis_adbc", "spec"], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
