@@ -35,7 +35,7 @@ class SourceRedisAdbc(Source):
         return AirbyteCatalog(streams=[
             AirbyteStream(name=table.name, namespace=table.namespace, json_schema=schema,
                           supported_sync_modes=[SyncMode.full_refresh], source_defined_cursor=False)
-            for table, schema in self._backend(config).discover()
+            for table, schema in self._backend(config).discover(logger)
         ])
 
     def read(self, logger, config, catalog, state=None):

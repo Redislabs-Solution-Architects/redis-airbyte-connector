@@ -40,11 +40,13 @@ def validate_config(config, spec):
     if forbidden.intersection(options) or any(key.startswith("adbc.redis.read_snapshot_") for key in options):
         raise ConnectorError("Database options cannot override connection, transaction or read snapshot settings.")
     if config.get("read_consistency") == "shared_snapshot" and exposes_application_owned_tables(options):
-        # The driver refuses metadata for live tables and reads of unmanaged
-        # tables inside a shared view, so fail before connecting.
+        # A shared view never reads these tables: it does not list live tables
+        # and refuses to read unmanaged ones. Fail before connecting rather
+        # than discover a catalog without them.
         raise ConnectorError(
             "shared_snapshot reads managed tables and views only. Live tables (adbc.redis.live_tables) and "
-            "unmanaged foreign indexes (adbc.redis.foreign_indexes_mode=unmanaged) require best_effort."
+            "unmanaged foreign indexes (adbc.redis.foreign_indexes_mode=unmanaged) are outside shared snapshots "
+            "and require best_effort."
         )
     if mode == "flight_sql" and config.get("read_consistency") == "shared_snapshot":
         if not config["uri"].startswith("grpc+tls://"):
@@ -163,8 +165,8 @@ class AdbcBackend:
                 # Unmanaged registrations can sit beside managed tables in any schema.
                 raise ConnectorError(
                     "The driver does not support this read in a shared snapshot. Live and unmanaged tables cannot "
-                    "be read with shared_snapshot; use best_effort or deselect them. Driver diagnostics were withheld "
-                    "to protect credentials."
+                    "be read with shared_snapshot; use best_effort, or rediscover to omit them. Driver diagnostics "
+                    "were withheld to protect credentials."
                 ) from None
             raise ConnectorError("ADBC operation failed. Verify connectivity, permissions, Search support and schema; driver diagnostics were withheld to protect credentials.") from None
 
@@ -276,6 +278,22 @@ class AdbcBackend:
     def schema(self, connection, table):
         return connection.adbc_get_table_schema(table.name, catalog_filter=table.catalog, db_schema_filter=table.namespace)
 
+    def plans_shared_reads(self):
+        """Whether to plan every SELECT in the bound view before any record.
+
+        A native shared view can list and describe tables that it refuses to
+        read, such as unmanaged registrations. ExecuteSchema plans a SELECT
+        and refuses those tables in the same way, without reading any rows.
+        Flight SQL keeps the gateway's own behavior: its statement schema
+        request has not been validated inside a session's snapshot binding.
+        """
+        return (self.config.get("read_consistency") == "shared_snapshot" and
+                self.config.get("connection_type", "redis") == "redis")
+
+    def plan(self, connection, sql):
+        with closing(connection.cursor()) as cursor:
+            cursor.adbc_execute_schema(sql)
+
     def check(self):
         with self.connection() as connection:
             with self.query(connection, "SELECT 1") as reader:
@@ -284,9 +302,29 @@ class AdbcBackend:
             # Also exercise Search-backed metadata, rather than only SELECT 1.
             self.tables(connection)
 
-    def discover(self):
+    def discover(self, logger=None):
         with self.connection() as connection:
-            return [(table, schema_to_json(self.schema(connection, table))) for table in self.tables(connection).values()]
+            streams = []
+            omitted = []
+            for table in self.tables(connection).values():
+                try:
+                    schema = self.schema(connection, table)
+                    if self.plans_shared_reads():
+                        self.plan(connection, select(table, schema))
+                except dbapi.NotSupportedError:
+                    if not self.plans_shared_reads():
+                        raise
+                    # The bound view lists this table but cannot read it.
+                    # Offer only streams that a shared read can complete.
+                    omitted.append(table)
+                    continue
+                streams.append((table, schema_to_json(schema)))
+            if omitted and logger is not None:
+                logger.warning(
+                    "shared_snapshot discovery omitted %d table(s) that a shared snapshot cannot read, such as "
+                    "unmanaged tables: %s. Use best_effort to read them.",
+                    len(omitted), ", ".join(".".join(filter(None, (t.namespace, t.name))) for t in omitted))
+            return streams
 
     def read(self, selections):
         with self.connection() as connection:
@@ -308,16 +346,24 @@ class AdbcBackend:
                     raise ConnectorError("Selected field schema changed; rediscover the catalog.")
                 # Preserve source order and push down only the selected columns.
                 fields = [field for field in schema if field.name in selected]
-                plans.append((table, fields))
-            for table, fields in plans:
-                target = ".".join(quote(part) for part in (table.catalog, table.namespace, table.name) if part)
-                sql = f"SELECT {', '.join(quote(f.name) for f in fields)} FROM {target}"
+                sql = select(table, fields)
+                if self.plans_shared_reads():
+                    # A described table can still refuse its SELECT. Planning
+                    # refuses it here, before the first record of any stream.
+                    self.plan(connection, sql)
+                plans.append((table, fields, sql))
+            for table, fields, sql in plans:
                 with self.query(connection, sql) as reader:
                     if [(f.name, f.type) for f in reader.schema] != [(f.name, f.type) for f in fields]:
                         raise ConnectorError("Query schema changed; rediscover the catalog.")
                     for batch in reader:
                         for record in batch_records(batch):
                             yield table, record
+
+
+def select(table, fields):
+    target = ".".join(quote(part) for part in (table.catalog, table.namespace, table.name) if part)
+    return f"SELECT {', '.join(quote(f.name) for f in fields)} FROM {target}"
 
 
 def quote(identifier):

@@ -179,11 +179,18 @@ Each sync reads the current HASH values:
 - Use `read_consistency: best_effort`. These tables have no managed row snapshot,
   so a table read can observe application writes, deletes and TTL expiry while
   it runs. Search indexing lag decides which rows a scan sees.
-- `shared_snapshot` refuses them. With either option set above, the check,
-  discover or read fails before connecting. An unmanaged registration in an
-  ordinary schema fails discovery of that schema, and any read that selects it,
-  before a record is emitted. Keep unmanaged registrations out of schemas that
-  a `shared_snapshot` source lists.
+- `shared_snapshot` reads none of them, because a shared view versions managed
+  data only. With either option set above, the check, discover or read fails
+  before connecting. A shared view does not list live tables and refuses to read
+  unmanaged ones, so these options cannot add a readable stream. An unmanaged
+  registration in an ordinary schema cannot be detected from configuration.
+  With direct Redis ADBC, a `shared_snapshot` discover omits it and logs a
+  warning that names it. Managed tables in the same schema are still listed. A
+  read whose catalog selects it, such as a catalog discovered with
+  `best_effort`, fails before its first record. The source plans every selected
+  query in the shared view before it emits any record. Over Flight SQL, the
+  gateway's driver decides; see
+  [source consistency](docs/source-consistency.md#live-and-unmanaged-tables).
 - The driver's virtual `__key` column is not a stream field, so records do not
   carry their Redis key.
 - Foreign-index columns are inferred from up to 128 sampled HASHes. A HASH
