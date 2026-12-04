@@ -46,16 +46,48 @@ Connection snapshot options cannot be supplied in `database_options`; use the
 source settings instead. Configuration validation rejects attempts to override
 the lifecycle through driver database options.
 
-Shared mode reads managed tables and views only. Configuration validation
-refuses it with `adbc.redis.live_tables=true` or with
-`adbc.redis.foreign_indexes=true` plus `adbc.redis.foreign_indexes_mode=unmanaged`,
-because the driver refuses live-table metadata and unmanaged-table reads inside
-a shared view. An unmanaged registration in an ordinary schema cannot be
-detected from configuration. The driver refuses its schema during discovery or
-read validation, before any record is emitted, and the connector reports that
-refusal as unsupported in a shared snapshot. Read
-[live and unmanaged tables](https://github.com/Redislabs-Solution-Architects/redis-airbyte-connector#live-and-unmanaged-tables) with
-`best_effort`.
+### Live and unmanaged tables
+
+Shared mode reads managed tables and views only. The view versions managed
+data, and live and unmanaged tables read application-owned HASHes outside it.
+Read [live and unmanaged tables](https://github.com/Redislabs-Solution-Architects/redis-airbyte-connector#live-and-unmanaged-tables)
+with `best_effort`.
+
+Configuration validation refuses shared mode with `adbc.redis.live_tables=true`
+or with `adbc.redis.foreign_indexes=true` plus
+`adbc.redis.foreign_indexes_mode=unmanaged`, before connecting. Neither option
+can add a readable stream. A shared view does not list live tables, and every
+table that the unmanaged foreign-index mode adds is unmanaged.
+
+An unmanaged registration in an ordinary schema cannot be detected from
+configuration, and drivers differ on where they refuse it inside a shared view.
+v0.0.32 refuses its GetTableSchema. Driver
+[#820](https://github.com/redis/redis-adbc-driver/pull/820), which fixed
+[#813](https://github.com/redis/redis-adbc-driver/issues/813) and
+[#814](https://github.com/redis/redis-adbc-driver/issues/814), lists and describes
+it but still refuses SELECT and ExecuteSchema with NOT_IMPLEMENTED. #820 also
+stops failing GetObjects with live tables enabled: it leaves live tables
+unlisted. The direct Redis ADBC source behaves the same with either driver:
+
+- Discover lists only tables whose full-column SELECT the bound view can plan.
+  For each listed table, it reads the schema, then plans that SELECT with
+  ExecuteSchema, which reads no rows. A table refused with NOT_IMPLEMENTED at
+  either step is omitted, and a warning names it. Other failures still fail
+  discovery.
+- Read plans every selected stream's exact SELECT with ExecuteSchema while it
+  validates the catalog, before the first query runs. A refusal fails the attempt
+  before any record of any stream is emitted, so a managed stream listed first
+  cannot emit records ahead of it. The connector reports it as unsupported in a
+  shared snapshot, and driver text is still withheld. The planned SELECT is the
+  one later executed.
+
+The source does not plan reads in advance over Flight SQL. It validates each
+selected schema with GetTableSchema only, so the gateway's bundled driver
+decides. A gateway driver that refuses the schema fails before any record. One
+that describes unmanaged registrations, as #820 does, lists them in discovery.
+A read that selects one can then fail at its SELECT after earlier streams have
+emitted records. Keep unmanaged registrations out of the schemas that a Flight
+SQL shared source lists.
 
 ## Guarantee and limits
 

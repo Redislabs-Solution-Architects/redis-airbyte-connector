@@ -1,5 +1,68 @@
 # Validation record
 
+## December 4, 2026 shared-snapshot planning for unmanaged registrations
+
+Local checks covered the working tree that plans every native `shared_snapshot`
+read before its first record and omits unreadable tables from shared discovery.
+It is based on main `35d631b`, which merged the live and unmanaged source reads
+(#31). No pin changed: the bundled driver remains released Redis ADBC v0.0.32,
+commit `3fada6f51ed30ed7d0c35f8414b8a3e09dd5ced9`.
+
+On that date, no driver release contained
+[driver #820](https://github.com/redis/redis-adbc-driver/pull/820) (merge commit
+`c5608e4cf4b1624e2f61ce448305f109a894e38c`), which fixes driver #813 and #814.
+The latest release was still v0.0.32. The change was therefore also tested against
+unreleased local builds of `c5608e4`, labeled `v0.0.32-c5608e4`. These were a
+macOS ARM64 library loaded through `REDIS_ADBC_LIBRARY`, and a Linux runtime image
+built with `REDIS_ADBC_REF` and `REDIS_ADBC_VERSION` build arguments. A macOS
+v0.0.32 library was rebuilt from `3fada6f` the same way, with Go 1.27.4 and
+`MACOSX_DEPLOYMENT_TARGET=15.0`.
+
+Observed driver behavior inside a bound shared view, from a scratch probe against
+a newly created local two-shard Enterprise fixture (`redislabs/redis:8.2.0-78.18`)
+with named-user authentication, trusted TLS, Search and QPF 4x:
+
+- v0.0.32 lists an unmanaged registration in `public`. GetTableSchema,
+  ExecuteSchema and SELECT on it fail with NotSupportedError. With
+  `adbc.redis.live_tables=true`, GetObjects fails with NotSupportedError.
+- `c5608e4` returns the registration's columns from GetTableSchema. ExecuteSchema
+  and SELECT still fail with NotSupportedError. With live tables enabled,
+  GetObjects lists `redis_live` with no tables.
+- With both libraries, ExecuteSchema and SELECT succeed for a managed table, and
+  for a view dropped after the view was bound.
+- With main's connector code on `c5608e4`, a shared read of a managed stream
+  followed by the unmanaged registration emitted the managed stream's three
+  records before it failed. Both main's and the new version of
+  `test_shared_snapshot_refuses_unmanaged_registration_before_any_record` failed.
+
+Results:
+
+- Python 3.14.10 on macOS ARM64: 226 non-integration tests passed, 5 of them new.
+  With main's backend and source, all 5 new tests failed. One failed only because
+  main's discover takes no logger.
+- 16 native integration tests passed on macOS ARM64 with each library:
+  `tests/test_integration.py`, `tests/test_destination_integration.py`,
+  `tests/test_shared_snapshot_integration.py`, including the real 121-second
+  expiry test, and `tests/test_table_modes_integration.py`. The `c5608e4` run
+  used a copy of `tests/` that differed in one line: the driver version assertion
+  expects `v0.0.32-c5608e4`.
+- The same 16 tests passed on Linux ARM64 through `scripts/enterprise_env.py test`,
+  in v0.0.32 test image
+  `sha256:51ddd18df8b802744d17cef02ddbbe64754f5cbad8f5abf3f36486754d5f464b`.
+- They also passed in `c5608e4` runtime image
+  `sha256:075b1c3f7b26c5553b09b6d00bf4382628ab334e5bc283330540b517cb206531`. The
+  command was the one `enterprise_env.py test --source-image` runs, with the copied
+  tests mounted. Both images contain the final source package, spec and tests.
+- Cleanup left no `airbyte_it:` or probe keys, and no Search index other than
+  the driver's catalog index.
+- Undefined-name lint (ruff 0.17.5), metadata checks and a strict MkDocs 1.6.1
+  build passed.
+
+Flight SQL shared reads were not run, because no gateway image was available.
+Their planning is unchanged. Airbyte acceptance, CLI round trips and platform
+syncs were not rerun. This record does not validate a driver release containing
+#820: the nightly driver bump validates that release when it is published.
+
 ## December 4, 2026 live and unmanaged source reads
 
 Local checks covered the working tree that documents and tests source reads of

@@ -356,6 +356,80 @@ def test_driver_not_supported_error_is_safe_and_explains_shared_snapshot(consist
     connection.close.assert_called_once()
 
 
+def unreadable(names, at="plan"):
+    """Refuse named tables as a bound view does: at ExecuteSchema, or at GetTableSchema in v0.0.32."""
+    from adbc_driver_manager.dbapi import NotSupportedError
+
+    error = NotSupportedError("NOT_IMPLEMENTED: SELECT is not supported for unmanaged tables " + CONFIG["uri"])
+    def plan(sql):
+        if at == "plan" and any(quote(name) in sql for name in names):
+            raise error
+        return SCHEMA
+    def schema(name, **kw):
+        if at == "schema" and name in names:
+            raise error
+        return SCHEMA
+    return plan, schema
+
+
+def test_shared_snapshot_plans_every_selected_read_before_the_first_record():
+    reader = Reader([pa.record_batch([[1], ["a"]], schema=SCHEMA)])
+    source, connection, cursor = backend(reader, [metadata(), metadata(name="other")])
+    source.config = {**CONFIG, "read_consistency": "shared_snapshot"}
+    events = []
+    cursor.adbc_execute_schema.side_effect = lambda sql: events.append(("plan", sql))
+    cursor.execute.side_effect = lambda sql: events.append(("execute", sql))
+    selections = selection() + [("public", "other", schema_to_json(SCHEMA)["properties"])]
+    assert [table.name for table, _ in source.read(selections)] == ["items", "other"]
+    items, other = ('SELECT "id", "label" FROM "redis"."public"."items"',
+                    'SELECT "id", "label" FROM "redis"."public"."other"')
+    # The planned statement is exactly the one later executed.
+    assert events == [("plan", items), ("plan", other), ("execute", items), ("execute", other)]
+
+
+def test_shared_snapshot_refuses_described_but_unreadable_table_before_any_record():
+    source, connection, cursor = backend(Reader([pa.record_batch([[1], ["a"]], schema=SCHEMA)]),
+                                         [metadata(), metadata(name="unmanaged")])
+    source.config = {**CONFIG, "read_consistency": "shared_snapshot"}
+    # Driver #820: the bound view describes the unmanaged table, but refuses to plan its SELECT.
+    cursor.adbc_execute_schema.side_effect, _ = unreadable(["unmanaged"])
+    selections = selection() + [("public", "unmanaged", schema_to_json(SCHEMA)["properties"])]
+    records = source.read(selections)
+    with pytest.raises(ConnectorError, match="cannot be read with shared_snapshot; use best_effort") as exc:
+        next(records)
+    assert "secret" not in str(exc.value) and "NOT_IMPLEMENTED" not in str(exc.value)
+    cursor.execute.assert_not_called()
+    connection.adbc_connection.set_options.assert_any_call(**{"adbc.redis.read_snapshot_action": "release"})
+    connection.close.assert_called_once()
+
+
+@pytest.mark.parametrize("at", ["plan", "schema"])
+def test_shared_snapshot_discovery_omits_tables_the_view_cannot_read(at):
+    source, connection, cursor = backend(Reader([]), [metadata(), metadata(name="unmanaged")])
+    source.config = {**CONFIG, "read_consistency": "shared_snapshot"}
+    cursor.adbc_execute_schema.side_effect, connection.adbc_get_table_schema.side_effect = unreadable(["unmanaged"], at)
+    logger = Mock()
+    assert [table.name for table, _ in source.discover(logger)] == ["items"]
+    message = logger.warning.call_args.args[0] % logger.warning.call_args.args[1:]
+    assert "omitted 1 table(s)" in message and "public.unmanaged" in message and "secret" not in message
+    if at == "plan":
+        planned = [call.args[0] for call in cursor.adbc_execute_schema.call_args_list]
+        assert planned == ['SELECT "id", "label" FROM "redis"."public"."items"',
+                           'SELECT "id", "label" FROM "redis"."public"."unmanaged"']
+    connection.adbc_connection.set_options.assert_any_call(**{"adbc.redis.read_snapshot_action": "release"})
+    # Without a logger, the omission is silent rather than an error.
+    assert [table.name for table, _ in source.discover()] == ["items"]
+
+
+def test_best_effort_does_not_plan_and_reports_unsupported_metadata():
+    source, connection, cursor = backend(Reader([pa.record_batch([[1], ["a"]], schema=SCHEMA)]))
+    assert [record for _, record in source.read(selection())] == [{"id": "1", "label": "a"}]
+    _, connection.adbc_get_table_schema.side_effect = unreadable(["items"], "schema")
+    with pytest.raises(ConnectorError, match="^ADBC operation failed"):
+        source.discover(Mock())
+    cursor.adbc_execute_schema.assert_not_called()
+
+
 def test_inline_ca_lifetime_and_cleanup(monkeypatch):
     from pathlib import Path
     from unittest.mock import Mock
@@ -419,6 +493,8 @@ def test_flight_shared_snapshot_lifecycle_and_guard():
     assert events[1] == {"adbc.flight.sql.rpc.call_header.x-redis-read-snapshot": "owned"}
     assert events[2] == {session + "redis.read_snapshot": '{"action":"release"}'}
     assert conn.close.called and cursor.close.called
+    # The gateway's statement schema request is not validated inside its binding.
+    cursor.adbc_execute_schema.assert_not_called()
 
 
 @pytest.mark.parametrize("extra", [

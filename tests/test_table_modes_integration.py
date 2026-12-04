@@ -5,6 +5,7 @@ import socket
 import ssl
 import uuid
 from contextlib import closing
+from unittest.mock import Mock
 from urllib.parse import unquote, urlsplit
 
 import pyarrow as pa
@@ -176,15 +177,24 @@ def test_shared_snapshot_refuses_unmanaged_registration_before_any_record(owned_
     base, names, _ = owned_tables
     source = SourceRedisAdbc()
     shared = configure(base, ["public"], read_consistency="shared_snapshot")
-    configured = catalog(source, configure(base, ["public"]), [names["managed"], names["unmanaged"]])
-    emitted = []
-    with pytest.raises(ConnectorError, match="cannot be read with shared_snapshot; use best_effort"):
-        for message in source.read(None, shared, configured):
-            emitted.append(message)
-    assert emitted == []
-    # Discover reads every listed table's schema, so it also refuses.
-    with pytest.raises(ConnectorError, match="cannot be read with shared_snapshot"):
-        source.discover(None, shared)
+    # A bound view may describe the registration (driver #820) yet refuses its
+    # SELECT. The managed stream comes first, so a refusal found only at its
+    # SELECT would follow managed records.
+    for order in ([names["managed"], names["unmanaged"]], [names["unmanaged"], names["managed"]]):
+        configured = catalog(source, configure(base, ["public"]), order)
+        emitted = []
+        with pytest.raises(ConnectorError, match="cannot be read with shared_snapshot; use best_effort"):
+            for message in source.read(None, shared, configured):
+                emitted.append(message)
+        assert emitted == []
+    # Shared discovery omits the registration it cannot read, and says so.
+    logger = Mock()
+    streams = {stream.name: stream for stream in source.discover(logger, shared).streams}
+    assert names["managed"] in streams and names["unmanaged"] not in streams
+    warning = logger.warning.call_args.args[0] % logger.warning.call_args.args[1:]
+    assert "public." + names["unmanaged"] in warning
+    best_effort = catalog(source, configure(base, ["public"]), [names["managed"]]).streams[0].stream
+    assert streams[names["managed"]].json_schema == best_effort.json_schema
     # A managed table beside the registration still reads in one shared view.
-    managed_only = catalog(source, configure(base, ["public"]), [names["managed"]])
+    managed_only = catalog(source, shared, [names["managed"]])
     assert rows(source, shared, managed_only) == ROWS
