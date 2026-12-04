@@ -35,7 +35,7 @@
         "default": [
           "public"
         ],
-        "description": "Exact database schema names to discover. Use an empty string for a gateway without schemas. Only tables and views exposed through ADBC metadata are read."
+        "description": "Exact database schema names to discover. Use an empty string for a gateway without schemas. Only tables and views exposed through ADBC metadata are read. Live HASH tables appear in redis_live and unmanaged foreign indexes in redis_foreign when their driver options are set."
       },
       "catalog": {
         "type": "string",
@@ -57,7 +57,7 @@
         ],
         "default": "best_effort",
         "title": "Read consistency requirement",
-        "description": "best_effort uses separate statement read views. shared_snapshot binds metadata and all selected managed table/view reads in one full-refresh attempt to the same catalog generation. Requires direct Redis ADBC v0.0.24 or compatible newer library and protocol-17 storage, or an independently qualified authenticated TLS Flight SQL gateway supporting shared snapshot protocol 1."
+        "description": "best_effort uses separate statement read views. shared_snapshot binds metadata and all selected managed table/view reads in one full-refresh attempt to the same catalog generation. Requires direct Redis ADBC v0.0.24 or compatible newer library and protocol-17 storage, or an independently qualified authenticated TLS Flight SQL gateway supporting shared snapshot protocol 1. Live and unmanaged tables require best_effort."
       },
       "snapshot_retention_ms": {
         "type": "integer",
@@ -71,7 +71,7 @@
         "type": "object",
         "additionalProperties": true,
         "airbyte_secret": true,
-        "description": "Additional trusted ADBC driver database options. URI, driver and transaction settings cannot be overridden.",
+        "description": "Additional trusted ADBC driver database options, such as adbc.redis.live_tables or adbc.redis.foreign_indexes with adbc.redis.foreign_indexes_mode=unmanaged. URI, driver, transaction and read snapshot settings cannot be overridden.",
         "properties": {
           "username": {
             "type": "string",

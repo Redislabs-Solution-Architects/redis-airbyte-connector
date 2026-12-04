@@ -46,6 +46,17 @@ Connection snapshot options cannot be supplied in `database_options`; use the
 source settings instead. Configuration validation rejects attempts to override
 the lifecycle through driver database options.
 
+Shared mode reads managed tables and views only. Configuration validation
+refuses it with `adbc.redis.live_tables=true` or with
+`adbc.redis.foreign_indexes=true` plus `adbc.redis.foreign_indexes_mode=unmanaged`,
+because the driver refuses live-table metadata and unmanaged-table reads inside
+a shared view. An unmanaged registration in an ordinary schema cannot be
+detected from configuration. The driver refuses its schema during discovery or
+read validation, before any record is emitted, and the connector reports that
+refusal as unsupported in a shared snapshot. Read
+[live and unmanaged tables](https://github.com/Redislabs-Solution-Architects/redis-airbyte-connector#live-and-unmanaged-tables) with
+`best_effort`.
+
 ## Guarantee and limits
 
 The boundary is one published managed catalog generation and its protocol-17

@@ -24,6 +24,14 @@ maximum of one hour; expiry fails the attempt without fallback. Flight SQL
 rejects this mode before connecting. See [source consistency](../../docs/source-consistency.md)
 for the lifecycle, retry limits and protocol-17 fresh-storage requirement.
 
+Besides managed tables, the source reads the driver's live HASH tables
+(`adbc.redis.live_tables=true`, schema `redis_live`), unmanaged registrations and
+unmanaged foreign indexes (`adbc.redis.foreign_indexes=true`,
+`adbc.redis.foreign_indexes_mode=unmanaged`, schema `redis_foreign`). These
+application-owned tables are read with current HASH values under `best_effort`;
+`shared_snapshot` refuses them. See the repository README's
+[live and unmanaged tables](https://github.com/Redislabs-Solution-Architects/redis-airbyte-connector#live-and-unmanaged-tables) section.
+
 `acceptance-test-config.yml` runs the official spec, successful/failed checks,
 discovery, expected-record and repeat full-refresh suites. The release fixture
 supplies generated TLS credentials and a dedicated five-row table; no credentials

@@ -82,7 +82,8 @@ Redis Search is required. Autocommit is always enabled. Tables and views must
 already be exposed by the Redis ADBC driver's metadata. The default discovered
 schema is `public`; configure exact `schemas` to include other schemas. ADBC
 metadata, not a scan of arbitrary Redis keys, defines the source catalog. This
-connector does not adopt or alter application HASH collections. Consult the
+connector does not adopt or alter application HASH collections; it can read
+ones the driver already exposes as [live or unmanaged tables](#live-and-unmanaged-tables). Consult the
 [driver documentation](https://github.com/redis/redis-adbc-driver) to explicitly
 prepare external data. Opening the upstream driver can initialize or migrate
 its own metadata, so its connection permissions and side effects still apply.
@@ -151,6 +152,45 @@ This affects both source and destination; replacing the binary does not roll
 back stored data. A separately installed `adbc-driver-redis` Python package does
 not replace this connector's bundled library; custom `REDIS_ADBC_LIBRARY`
 overrides must support successful shared-view acquisition.
+
+## Live and unmanaged tables
+
+The bundled driver has three
+[table modes](https://github.com/redis/redis-adbc-driver/blob/v0.0.32/README.md#how-tables-and-snapshots-work).
+Everything above describes managed tables, the default, where the driver owns
+both the HASHes and the Search index. The source also reads the two modes in
+which the application owns the HASHes. The driver reads those HASHes in place,
+and Redis clients can keep writing them directly.
+
+| Mode | Index owner | Source settings | Stream namespace and name |
+| --- | --- | --- | --- |
+| [Live HASH tables](https://github.com/redis/redis-adbc-driver/blob/v0.0.32/docs/live-hash-tables.md) | Driver | `"database_options": {"adbc.redis.live_tables": "true"}` and `"schemas": ["redis_live"]` or a named live schema | The live schema; the table name |
+| [Unmanaged registrations](https://github.com/redis/redis-adbc-driver/blob/v0.0.32/docs/unmanaged-tables.md) | Application | None. List the schema the table was registered in, such as `public` | That schema; the table name |
+| [Unmanaged foreign indexes](https://github.com/redis/redis-adbc-driver/blob/v0.0.32/docs/unmanaged-tables.md#register-foreign-indexes) | Application | `"database_options": {"adbc.redis.foreign_indexes": "true", "adbc.redis.foreign_indexes_mode": "unmanaged"}` and `"schemas": ["redis_foreign"]` | `redis_foreign`; the Search index name |
+
+Without these options, `redis_live` and `redis_foreign` discover no streams.
+Register live collections and unmanaged tables with the driver first. The
+connector never registers, adopts or changes them. Foreign discovery lists the
+database's application Search indexes, including indexes behind unmanaged
+registrations, so select streams deliberately.
+
+Each sync reads the current HASH values:
+
+- Use `read_consistency: best_effort`. These tables have no managed row snapshot,
+  so a table read can observe application writes, deletes and TTL expiry while
+  it runs. Search indexing lag decides which rows a scan sees.
+- `shared_snapshot` refuses them. With either option set above, the check,
+  discover or read fails before connecting. An unmanaged registration in an
+  ordinary schema fails discovery of that schema, and any read that selects it,
+  before a record is emitted. Keep unmanaged registrations out of schemas that
+  a `shared_snapshot` source lists.
+- The driver's virtual `__key` column is not a stream field, so records do not
+  carry their Redis key.
+- Foreign-index columns are inferred from up to 128 sampled HASHes. A HASH
+  outside that sample whose value does not fit the inferred type fails the sync.
+
+The destination creates managed tables only. Appending into an existing live
+or unmanaged table is untested and unsupported.
 
 ## Flight SQL
 

@@ -39,6 +39,13 @@ def validate_config(config, spec):
     options = config.get("database_options", {})
     if forbidden.intersection(options) or any(key.startswith("adbc.redis.read_snapshot_") for key in options):
         raise ConnectorError("Database options cannot override connection, transaction or read snapshot settings.")
+    if config.get("read_consistency") == "shared_snapshot" and exposes_application_owned_tables(options):
+        # The driver refuses metadata for live tables and reads of unmanaged
+        # tables inside a shared view, so fail before connecting.
+        raise ConnectorError(
+            "shared_snapshot reads managed tables and views only. Live tables (adbc.redis.live_tables) and "
+            "unmanaged foreign indexes (adbc.redis.foreign_indexes_mode=unmanaged) require best_effort."
+        )
     if mode == "flight_sql" and config.get("read_consistency") == "shared_snapshot":
         if not config["uri"].startswith("grpc+tls://"):
             raise ConnectorError("Flight SQL shared snapshots require authenticated verified TLS.")
@@ -48,6 +55,14 @@ def validate_config(config, spec):
                 options.get("adbc.flight.sql.client_option.tls_skip_verify", "false") != "false"):
             raise ConnectorError("Flight SQL shared snapshot options cannot override session, header or TLS safety settings.")
 
+
+def exposes_application_owned_tables(options):
+    """Whether driver options enable tables whose HASHes the application owns."""
+    # The driver accepts exactly these values; anything else fails at connect.
+    return options.get("adbc.redis.live_tables") == "true" or (
+        options.get("adbc.redis.foreign_indexes") == "true"
+        and options.get("adbc.redis.foreign_indexes_mode") == "unmanaged"
+    )
 
 
 def connect(config):
@@ -142,8 +157,15 @@ class AdbcBackend:
                     yield connection
         except (ConnectorError, ConversionError):
             raise
-        except Exception:
+        except Exception as error:
             # ADBC diagnostics can include credentials, option values and URIs.
+            if isinstance(error, dbapi.NotSupportedError) and self.config.get("read_consistency") == "shared_snapshot":
+                # Unmanaged registrations can sit beside managed tables in any schema.
+                raise ConnectorError(
+                    "The driver does not support this read in a shared snapshot. Live and unmanaged tables cannot "
+                    "be read with shared_snapshot; use best_effort or deselect them. Driver diagnostics were withheld "
+                    "to protect credentials."
+                ) from None
             raise ConnectorError("ADBC operation failed. Verify connectivity, permissions, Search support and schema; driver diagnostics were withheld to protect credentials.") from None
 
     @contextmanager

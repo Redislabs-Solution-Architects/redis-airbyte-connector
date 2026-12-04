@@ -299,6 +299,63 @@ def test_invalid_config_is_safe(config):
     assert "secret" not in str(exc.value)
 
 
+LIVE = {"adbc.redis.live_tables": "true"}
+UNMANAGED_FOREIGN = {"adbc.redis.foreign_indexes": "true", "adbc.redis.foreign_indexes_mode": "unmanaged"}
+
+
+@pytest.mark.parametrize("options", [LIVE, UNMANAGED_FOREIGN, {**LIVE, **UNMANAGED_FOREIGN}])
+def test_shared_snapshot_refuses_application_owned_table_options(options):
+    config = {**CONFIG, "read_consistency": "shared_snapshot", "database_options": options}
+    with pytest.raises(ConnectorError, match="managed tables and views only") as exc:
+        validate_config(config, SourceRedisAdbc().spec(None).connectionSpecification)
+    assert "secret" not in str(exc.value)
+
+
+@pytest.mark.parametrize("options", [
+    {"adbc.redis.live_tables": "false"},
+    {"adbc.redis.foreign_indexes": "true"},
+    {"adbc.redis.foreign_indexes": "true", "adbc.redis.foreign_indexes_mode": "managed"},
+    {"adbc.redis.foreign_indexes": "false", "adbc.redis.foreign_indexes_mode": "unmanaged"},
+])
+def test_shared_snapshot_allows_managed_table_options(options):
+    config = {**CONFIG, "read_consistency": "shared_snapshot", "database_options": options}
+    validate_config(config, SourceRedisAdbc().spec(None).connectionSpecification)
+
+
+@pytest.mark.parametrize("consistency", [{}, {"read_consistency": "best_effort"}])
+@pytest.mark.parametrize("options", [LIVE, UNMANAGED_FOREIGN])
+def test_best_effort_passes_table_mode_options_to_driver(monkeypatch, options, consistency):
+    config = {**CONFIG, **consistency, "schemas": ["redis_live", "redis_foreign", "public"], "database_options": options}
+    validate_config(config, SourceRedisAdbc().spec(None).connectionSpecification)
+    manager = Mock()
+    monkeypatch.setattr("source_redis_adbc.backend.dbapi.connect", manager)
+    monkeypatch.setenv("REDIS_ADBC_LIBRARY", "/driver.so")
+    connect(config)
+    assert manager.call_args.kwargs["db_kwargs"].items() >= options.items()
+
+
+@pytest.mark.parametrize("consistency", ["best_effort", "shared_snapshot"])
+def test_driver_not_supported_error_is_safe_and_explains_shared_snapshot(consistency):
+    from adbc_driver_manager.dbapi import NotSupportedError
+
+    source, connection, cursor = backend(Reader([pa.record_batch([[1], ["a"]], schema=SCHEMA)]))
+    source.config = {**CONFIG, "read_consistency": consistency}
+    connection.adbc_get_table_schema.side_effect = NotSupportedError(
+        "NOT_IMPLEMENTED: shared read snapshots is not supported for unmanaged tables " + CONFIG["uri"])
+    records = source.read(selection())
+    with pytest.raises(ConnectorError) as exc:
+        next(records)
+    message = str(exc.value)
+    assert "secret" not in message and "NOT_IMPLEMENTED" not in message
+    if consistency == "shared_snapshot":
+        assert "cannot be read with shared_snapshot; use best_effort" in message
+        connection.adbc_connection.set_options.assert_any_call(**{"adbc.redis.read_snapshot_action": "release"})
+    else:
+        assert message.startswith("ADBC operation failed.")
+    cursor.execute.assert_not_called()
+    connection.close.assert_called_once()
+
+
 def test_inline_ca_lifetime_and_cleanup(monkeypatch):
     from pathlib import Path
     from unittest.mock import Mock
