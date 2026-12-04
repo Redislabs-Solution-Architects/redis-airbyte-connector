@@ -1,5 +1,55 @@
 # Validation record
 
+## December 4, 2026 live and unmanaged source reads
+
+Local checks covered the working tree that documents and tests source reads of
+the driver's live HASH and unmanaged tables, based on main `5ad2a80`, which
+merged the Flex Overwrite refusal (#30). The bundled driver was rebuilt from
+released Redis ADBC v0.0.32, commit `3fada6f51ed30ed7d0c35f8414b8a3e09dd5ced9`;
+no pin changed.
+
+Observed driver behavior, against a newly created local two-shard Enterprise
+fixture (`redislabs/redis:8.2.0-78.18`) with named-user authentication, trusted
+TLS, Search and QPF 4x:
+
+- Under `best_effort`, the source checks, discovers and fully reads a live table
+  in `redis_live` (`adbc.redis.live_tables=true`), an unmanaged registration that
+  Arrow ingestion created in `public`, and an unmanaged foreign index in
+  `redis_foreign` (`adbc.redis.foreign_indexes=true`,
+  `adbc.redis.foreign_indexes_mode=unmanaged`). A direct `HSET` appears in the
+  next read. `__key` is not a column. Foreign discovery also lists the index
+  behind the unmanaged registration.
+- Under `shared_snapshot`, the driver returns NOT_IMPLEMENTED. Live tables fail
+  at GetObjects whenever live tables are enabled, even when only managed tables
+  are selected. Unmanaged tables fail at GetTableSchema for that table, so
+  discovery of their schema and any read selecting them fail before a record is
+  emitted. A managed table beside an unmanaged registration still reads in one
+  shared view.
+
+The connector now refuses `shared_snapshot` with the live or unmanaged
+foreign-index options before connecting. It reports a driver NotSupported
+refusal in shared mode as unsupported in a shared snapshot rather than as a
+connectivity failure. Driver text is still withheld.
+
+- Python 3.14.10 on macOS ARM64: 221 non-integration tests passed, 13 of them
+  new. With the backend change reverted, seven of the new unit and integration
+  tests failed.
+- 16 native integration tests passed on macOS ARM64: the nine existing source,
+  destination and shared-snapshot tests, including the real 121-second expiry
+  test, and seven new tests in `tests/test_table_modes_integration.py`. Cleanup
+  left no test Search indexes or `airbyte_it:` keys.
+- The same 16 tests passed on Linux ARM64 through `scripts/enterprise_env.py test`,
+  in test image
+  `sha256:9b9b1bfb9bed48cf59d6bc28ecf0c38b48a88799578a8f9cfa255667f90e77c9`. The
+  image contains the final source package and spec. It predates one README
+  wording edit.
+- Undefined-name lint (ruff 0.17.5) and metadata checks passed.
+
+The MkDocs strict build was not run locally: this environment's network policy
+blocks PyPI file downloads. Airbyte acceptance, CLI round trips and platform
+syncs were not rerun. Destination writes into live or unmanaged tables were not
+tested.
+
 ## December 2, 2026 Flex Overwrite refusal
 
 Local checks covered the working tree that refuses destination Overwrite in

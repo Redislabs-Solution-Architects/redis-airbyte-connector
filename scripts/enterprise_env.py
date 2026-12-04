@@ -297,12 +297,12 @@ def test(source_image=None):
                      "python -m pip install --quiet --target /tmp/test-tools pytest==9.2.0 && "
                      "PYTHONPATH=/tmp/test-tools:/validation python -m pytest -q --tb=line "
                      "/validation/tests/test_integration.py /validation/tests/test_destination_integration.py "
-                     "/validation/tests/test_shared_snapshot_integration.py"])
+                     "/validation/tests/test_shared_snapshot_integration.py /validation/tests/test_table_modes_integration.py"])
     elif (DIRECTORY / "flight.json").exists():
         args.extend(["-e", "FLIGHT_SQL_CONFIG=/enterprise-test/flight.json", TEST_IMAGE, "-q", "--tb=line", "-m", "integration"])
     else:
         args.extend([TEST_IMAGE, "-q", "--tb=line", "tests/test_integration.py", "tests/test_destination_integration.py",
-                     "tests/test_shared_snapshot_integration.py"])
+                     "tests/test_shared_snapshot_integration.py", "tests/test_table_modes_integration.py"])
     subprocess.run(args, check=True)
 
 
