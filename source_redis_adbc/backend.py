@@ -292,7 +292,9 @@ class AdbcBackend:
 
     def plan(self, connection, sql):
         with closing(connection.cursor()) as cursor:
-            cursor.adbc_execute_schema(sql)
+            # LIMIT 0 still refuses tables the view cannot read. From v0.0.33 a row-returning
+            # plan also refuses value-dependent NUMERIC columns, which only the rows can type.
+            cursor.adbc_execute_schema(sql + " LIMIT 0")
 
     def check(self):
         with self.connection() as connection:

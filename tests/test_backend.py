@@ -383,8 +383,9 @@ def test_shared_snapshot_plans_every_selected_read_before_the_first_record():
     assert [table.name for table, _ in source.read(selections)] == ["items", "other"]
     items, other = ('SELECT "id", "label" FROM "redis"."public"."items"',
                     'SELECT "id", "label" FROM "redis"."public"."other"')
-    # The planned statement is exactly the one later executed.
-    assert events == [("plan", items), ("plan", other), ("execute", items), ("execute", other)]
+    # Planning describes exactly the statement later executed, without returning rows: from
+    # v0.0.33 a row-returning ExecuteSchema refuses value-dependent NUMERIC columns.
+    assert events == [("plan", items + " LIMIT 0"), ("plan", other + " LIMIT 0"), ("execute", items), ("execute", other)]
 
 
 def test_shared_snapshot_refuses_described_but_unreadable_table_before_any_record():
@@ -414,8 +415,8 @@ def test_shared_snapshot_discovery_omits_tables_the_view_cannot_read(at):
     assert "omitted 1 table(s)" in message and "public.unmanaged" in message and "secret" not in message
     if at == "plan":
         planned = [call.args[0] for call in cursor.adbc_execute_schema.call_args_list]
-        assert planned == ['SELECT "id", "label" FROM "redis"."public"."items"',
-                           'SELECT "id", "label" FROM "redis"."public"."unmanaged"']
+        assert planned == ['SELECT "id", "label" FROM "redis"."public"."items" LIMIT 0',
+                           'SELECT "id", "label" FROM "redis"."public"."unmanaged" LIMIT 0']
     connection.adbc_connection.set_options.assert_any_call(**{"adbc.redis.read_snapshot_action": "release"})
     # Without a logger, the omission is silent rather than an error.
     assert [table.name for table, _ in source.discover()] == ["items"]

@@ -7,6 +7,7 @@ import uuid
 from contextlib import closing, suppress
 from dataclasses import dataclass, field
 
+import adbc_driver_manager.dbapi as dbapi
 import pyarrow as pa
 from airbyte_cdk.models import DestinationSyncMode, Type
 
@@ -18,11 +19,25 @@ from .protocol import load_message, validate_state
 logger = logging.getLogger("airbyte.destination_redis_adbc")
 
 FLEX_OPTION = "adbc.redis.flex"
+FLEX_OVERWRITE_REFUSAL = (
+    "Overwrite is unsupported in Redis Flex mode ({}) because promoting staged tables requires ALTER TABLE "
+    "RENAME, which Flex mode rejects. Use Append. No tables were changed."
+)
 
 
 def flex_mode(config):
-    # The driver accepts exactly "true" or "false"; anything else fails at connect.
+    # An explicit "true" forces Flex mode, so refuse before connecting.
     return config.get("database_options", {}).get(FLEX_OPTION) == "true"
+
+
+def detected_flex(connection):
+    """Whether the connection uses Flex mode, including when the driver detected it."""
+    try:
+        # From v0.0.33 the default "auto" probes Search at connect; this reports the result.
+        return connection.adbc_connection.get_option(FLEX_OPTION) == "true"
+    except dbapi.ProgrammingError:
+        # Earlier drivers do not report the option; flex_mode already checked the configured value.
+        return False
 
 
 @dataclass
@@ -71,10 +86,7 @@ def plans_for(config, catalog):
             # Promotion renames tables. Flex mode rejects ALTER TABLE, and its
             # rename_rekey row copy is unvalidated here, so refuse before any
             # connection, table or record rather than after a full load.
-            raise ConnectorError(
-                "Overwrite is unsupported in Redis Flex mode (adbc.redis.flex=true) because promoting staged "
-                "tables requires ALTER TABLE RENAME, which Flex mode rejects. Use Append. No tables were changed."
-            )
+            raise ConnectorError(FLEX_OVERWRITE_REFUSAL.format("adbc.redis.flex=true"))
         token = uuid.uuid4().hex
         plans[key] = Plan(
             key,
@@ -105,6 +117,9 @@ class RedisWriter:
             tempfile.TemporaryFile(mode="w+t") as states,
         ):
             try:
+                if deferred and detected_flex(connection):
+                    # Refuse before any table or input message, as for an explicit option.
+                    raise ConnectorError(FLEX_OVERWRITE_REFUSAL.format("detected by the driver"))
                 existing = backend.tables(connection)
                 # Fail mismatched append schemas before creating any tables.
                 for plan in plans.values():
