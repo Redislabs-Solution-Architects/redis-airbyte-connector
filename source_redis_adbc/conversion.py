@@ -55,6 +55,17 @@ def type_schema(dtype):
     raise ConversionError(f"Unsupported Arrow type: {dtype}")
 
 
+def compatible(declared, actual):
+    """Whether rows of type actual convert as the discovered type declared does.
+
+    Decimal precision and scale may differ: every decimal is an exact
+    fixed-point string. An unconstrained NUMERIC column, such as a decimal
+    division in a view, is described with a fallback decimal type but returned
+    with the precision and scale of its values.
+    """
+    return actual == declared or (pt.is_decimal(declared) and pt.is_decimal(actual))
+
+
 def schema_to_json(schema):
     if len(set(schema.names)) != len(schema.names):
         raise ConversionError("Duplicate Arrow field names cannot be represented as JSON")

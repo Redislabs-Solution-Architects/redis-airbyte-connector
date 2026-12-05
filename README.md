@@ -101,6 +101,14 @@ resolves duplicate schema/table names across catalogs. SQL identifiers are quote
 Schema drift fails the sync and requires rediscovery. Unsupported Arrow types
 fail explicitly. Empty results emit no records.
 
+A decimal column can return a different precision and scale from the one it was
+discovered with; this is not drift. Redis ADBC gives an unconstrained NUMERIC
+column, such as a decimal division in a view, the precision and scale of the
+values it returns, while discovery reports the fallback `decimal256(76,16)`. Its
+strings carry the returned scale, so trailing zeros can change from one sync to
+the next while the values stay exact. Cast such a column to `NUMERIC(p,s)` in
+the view for a fixed scale.
+
 | Arrow type | Airbyte JSON representation |
 | --- | --- |
 | NULL | `null` |

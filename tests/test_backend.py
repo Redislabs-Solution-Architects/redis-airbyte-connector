@@ -1,4 +1,5 @@
 from contextlib import closing
+from decimal import Decimal
 from unittest.mock import Mock
 
 import pyarrow as pa
@@ -74,6 +75,30 @@ def test_early_consumer_cancellation_closes_and_cancels():
     cursor.adbc_cancel.assert_called_once()
     cursor.close.assert_called_once()
     connection.close.assert_called_once()
+
+
+def test_read_takes_decimal_precision_and_scale_from_the_rows():
+    # GetTableSchema describes a value-dependent NUMERIC column with a fallback type.
+    declared = pa.schema([pa.field("id", pa.int64()), pa.field("third", pa.decimal256(76, 16))])
+    returned = pa.schema([pa.field("id", pa.int64()), pa.field("third", pa.decimal128(21, 20))])
+    batch = pa.record_batch([[1, 2], [Decimal("0.00333333333333333333"), None]], schema=returned)
+    source, connection, _ = backend(Reader([batch], schema=returned))
+    connection.adbc_get_table_schema.return_value = declared
+    assert [record for _, record in source.read(selection(declared))] == [
+        {"id": "1", "third": "0.00333333333333333333"}, {"id": "2", "third": None}]
+
+
+@pytest.mark.parametrize("declared,returned", [
+    (pa.decimal128(12, 2), pa.string()),
+    (pa.decimal256(76, 16), pa.float64()),
+    (pa.string(), pa.decimal128(12, 2)),
+    (pa.int64(), pa.int32()),
+])
+def test_read_refuses_other_column_type_changes(declared, returned):
+    source, connection, _ = backend(Reader([], schema=pa.schema([pa.field("value", returned)])))
+    connection.adbc_get_table_schema.return_value = pa.schema([pa.field("value", declared)])
+    with pytest.raises(ConnectorError, match="Query schema changed"):
+        list(source.read(selection(connection.adbc_get_table_schema.return_value)))
 
 
 def test_late_error_sanitized_after_partial_output():

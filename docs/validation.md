@@ -1,5 +1,71 @@
 # Validation record
 
+## December 4, 2026 reads of value-dependent NUMERIC columns
+
+Local checks covered the working tree that lets the source read value-dependent
+NUMERIC columns. It is based on `bf034bf`, the head of the unmerged change that
+prepares the connector for Redis ADBC v0.0.33 (the next entry). No pin changed:
+the bundled driver remains v0.0.32, commit
+`3fada6f51ed30ed7d0c35f8414b8a3e09dd5ced9`. Both macOS ARM64 libraries were
+built from their release commits, v0.0.32 and v0.0.33
+(`44424e9dcfc818dd235008509d521b69fc40e1b0`), with Go 1.27.4 and a macOS 15.0
+deployment target.
+
+Before this change, every best-effort or shared-snapshot read of a non-empty
+view with a decimal division failed with "Query schema changed", on both
+drivers. The source compared each column's Arrow type in the rows with the type
+from GetTableSchema. Redis ADBC describes an unconstrained NUMERIC column of a
+view with its fallback `decimal256(76,16)`, but returns its rows with the
+precision and scale of the values. The driver documents both, so this is not a
+driver defect. Driver
+[#857](https://github.com/redis/redis-adbc-driver/issues/857) proposes an opt-in
+declared type for these columns, which would round values; the source does not
+need it. Every decimal is emitted as an exact string, so the source now accepts
+a decimal column whose precision or scale differs from the discovered one. Any
+other change of name, order or type still fails the read.
+
+Observed types of `third` in `CREATE VIEW v AS SELECT id, amount / 3 AS third
+FROM t`, where `amount` is `DECIMAL(12,2)`, against a local two-shard Enterprise
+fixture (`redislabs/redis:8.2.0-78.18`) with named-user authentication, trusted
+TLS, Search and QPF 4x. The statement was `SELECT "id", "third"` from the view:
+
+| Call | v0.0.32 | v0.0.33 |
+| --- | --- | --- |
+| GetTableSchema of the view | `decimal256(76, 16)` | `decimal256(76, 16)` |
+| ExecuteSchema | `decimal256(76, 16)` | NOT_IMPLEMENTED, naming `third` |
+| ExecuteSchema with `LIMIT 0` | `decimal256(76, 16)` | `decimal256(76, 16)` |
+| Rows 10.00 and 1.50 | `decimal128(21, 20)`: 3.33333333333333330000, 0.50000000000000000000 | same |
+| Row 0.01 | `decimal128(21, 20)`: 0.00333333333333333333 | same |
+| Row 9999999999.99 | `decimal128(18, 8)`: 3333333333.33000000 | same |
+| No rows | `decimal256(76, 16)` | same |
+
+ExecuteSchema gave the same results inside a bound shared view. Each result's
+reader schema and batches had the same type. With `batch_size` 1, the driver
+still returned both rows in one batch, because it materializes such results. An
+empty view already read without error.
+
+With `CAST(amount / 3 AS NUMERIC(20,10))` in the view, GetTableSchema,
+ExecuteSchema and the rows all reported `decimal128(20, 10)` on both drivers.
+
+Results:
+
+- Python 3.14.10 on macOS ARM64: 238 non-integration tests passed, 5 of them
+  new. The test that reads a decimal with a different precision and scale from
+  the discovered one failed before the source change.
+- 19 native integration tests passed with each library. Two are new: a
+  best-effort and a shared-snapshot read of the view above, which emit
+  3.3333333333333333, 0.5 and null as exact strings. Both failed with "Query
+  schema changed" on both drivers before the source change. The suites were
+  `tests/test_integration.py`, `tests/test_destination_integration.py`,
+  `tests/test_shared_snapshot_integration.py`, including the real 121-second
+  expiry test, and `tests/test_table_modes_integration.py`. The v0.0.33 run used
+  a copy of the tree whose driver version assertion expected `v0.0.33`.
+- Cleanup left no test or probe tables.
+- Undefined-name lint (ruff 0.17.5) and metadata checks passed.
+
+Nothing was run against Redis Flex, Linux images, Flight SQL, Airbyte
+acceptance, CLI round trips or platform syncs.
+
 ## December 4, 2026 compatibility with Redis ADBC v0.0.33
 
 Local checks covered the working tree that prepares the connector for

@@ -1,5 +1,6 @@
 import uuid
 from contextlib import closing
+from decimal import Decimal
 
 import pytest
 from airbyte_cdk.models import ConfiguredAirbyteCatalogSerializer, Status
@@ -51,6 +52,31 @@ def test_native_check_discover_multibatch_projection_retry(seeded):
     assert sorted(m.record.data["id"] for m in source.read(None, config, catalog)) == sorted(by_id)
     projected = selected_catalog(source, config, name, ["id"])
     assert all(set(m.record.data) == {"id"} for m in source.read(None, config, projected))
+
+
+@pytest.mark.parametrize("consistency", ["best_effort", "shared_snapshot"])
+def test_native_value_dependent_numeric_view_reads_exact_values(consistency):
+    # A decimal division takes its Arrow precision and scale from the values it returns,
+    # while GetTableSchema reports the driver's fallback decimal type for the view.
+    config = enterprise_config()
+    base, view = ("airbyte_it_" + uuid.uuid4().hex[:12] for _ in range(2))
+    with closing(connect(config)) as connection, closing(connection.cursor()) as cursor:
+        cursor.execute(f"CREATE TABLE {quote(base)} (id BIGINT, amount DECIMAL(12,2))")
+        try:
+            cursor.execute(f"INSERT INTO {quote(base)} VALUES (1, 10.00), (2, 1.50), (3, NULL)")
+            cursor.execute(f"CREATE VIEW {quote(view)} AS SELECT id, amount / 3 AS third FROM {quote(base)}")
+            config = {**config, "read_consistency": consistency}
+            source = SourceRedisAdbc()
+            catalog = selected_catalog(source, config, view)
+            assert catalog.streams[0].stream.json_schema["properties"]["third"] == {"type": ["null", "string"]}
+            records = {m.record.data["id"]: m.record.data["third"] for m in source.read(None, config, catalog)}
+        finally:
+            cursor.execute(f"DROP VIEW IF EXISTS {quote(view)}")
+            cursor.execute(f"DROP TABLE IF EXISTS {quote(base)}")
+    assert records.keys() == {"1", "2", "3"}
+    assert Decimal(records["1"]) == Decimal("3.3333333333333333")
+    assert Decimal(records["2"]) == Decimal("0.5")
+    assert records["3"] is None
 
 
 def test_native_empty_table(seeded):
