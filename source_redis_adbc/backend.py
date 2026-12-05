@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import adbc_driver_manager.dbapi as dbapi
 import jsonschema
 
-from .conversion import ConversionError, batch_records, schema_to_json
+from .conversion import ConversionError, batch_records, compatible, schema_to_json
 
 
 class ConnectorError(RuntimeError):
@@ -356,7 +356,8 @@ class AdbcBackend:
                 plans.append((table, fields, sql))
             for table, fields, sql in plans:
                 with self.query(connection, sql) as reader:
-                    if [(f.name, f.type) for f in reader.schema] != [(f.name, f.type) for f in fields]:
+                    if (reader.schema.names != [f.name for f in fields] or
+                            not all(compatible(f.type, column.type) for f, column in zip(fields, reader.schema))):
                         raise ConnectorError("Query schema changed; rediscover the catalog.")
                     for batch in reader:
                         for record in batch_records(batch):

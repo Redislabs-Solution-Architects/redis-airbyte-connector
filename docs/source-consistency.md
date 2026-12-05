@@ -89,6 +89,12 @@ column in ExecuteSchema when the statement can return rows, but still describe
 a statement that cannot. With `LIMIT 0`, discovery still lists such a view, and
 live and unmanaged tables are still refused.
 
+The rows of such a column have the precision and scale of their values, not the
+fallback `decimal256(76,16)` that GetTableSchema and a `LIMIT 0` plan report. In
+any read mode, the source accepts a decimal column whose precision or scale
+differs from the discovered one, since every decimal is emitted as an exact
+string. Every other column must keep its discovered name, order and type.
+
 The source does not plan reads in advance over Flight SQL. It validates each
 selected schema with GetTableSchema only, so the gateway's bundled driver
 decides. A gateway driver that refuses the schema fails before any record. One
