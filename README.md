@@ -153,6 +153,12 @@ back stored data. A separately installed `adbc-driver-redis` Python package does
 not replace this connector's bundled library; custom `REDIS_ADBC_LIBRARY`
 overrides must support successful shared-view acquisition.
 
+A driver upgrade can also change the driver's Redis Function library. A user
+without `+function|load` cannot install it, so before the upgraded connector
+connects, have a trusted setup user run `doctor` from the matching
+`adbc-driver-redis` Python package
+([Functions setup](https://github.com/redis/redis-adbc-driver/blob/v0.0.32/docs/setup.md#automatic-functions-setup)).
+
 ## Live and unmanaged tables
 
 The bundled driver has three
@@ -320,23 +326,28 @@ python3 scripts/enterprise_env.py e2e
 ## Redis Flex
 
 This connector has not been validated against Redis Flex. The bundled driver
-supports Flex only through its experimental, opt-in
-[Flex mode](https://github.com/redis/redis-adbc-driver/blob/main/docs/redis-flex-stopgap.md),
-on Redis Software Flex with Search on Flex, RESP3 and noeviction. Redis Cloud
-Flex is untested. Enable the mode on both the source and the destination with
-`"database_options": {"adbc.redis.flex": "true"}`. Without it, a successful
-connection to a Flex database does not mean the driver supports it.
+runs Flex databases in its
+[Flex mode](https://github.com/redis/redis-adbc-driver/blob/main/docs/redis-flex.md),
+on Redis Software Flex v2 with Search on Flex, RESP3 and noeviction. Redis Cloud
+Flex is untested. Set `"database_options": {"adbc.redis.flex": "true"}` on both
+the source and the destination. Drivers that support the `auto` value, their
+default, detect Search on Flex only for a user that may create a Search index
+([selecting the mode](https://github.com/redis/redis-adbc-driver/blob/main/docs/redis-flex.md#selecting-the-mode)).
+A read-only source user then gets default mode, which refuses tables created in
+Flex mode.
 
-The following driver issues were open on December 2, 2026 and limit this
+The following driver issues were open on December 4, 2026 and limit this
 connector on Flex:
 
 - **Destination Overwrite is refused.** Overwrite promotes its staging table
   with `ALTER TABLE ... RENAME TO`, and Flex mode rejects `ALTER TABLE`
-  ([driver #325](https://github.com/redis/redis-adbc-driver/issues/325)). With
-  Flex mode set, the destination fails a sync that has any Overwrite stream
-  before it connects, creates a table or reads a record, so no load is
-  wasted and existing targets are untouched. Use Append on Flex. The driver
-  accepts a lone `RENAME TO` on Flex only with `adbc.redis.rename_rekey=true`,
+  ([driver #325](https://github.com/redis/redis-adbc-driver/issues/325)). The
+  destination fails a sync that has any Overwrite stream before it creates a
+  table or reads a record, so no load is wasted and existing targets are
+  untouched. With `adbc.redis.flex=true` it fails before connecting. When the
+  driver detects Flex instead, it fails as soon as it connects. Use Append on
+  Flex. The driver accepts a lone `RENAME TO` on Flex only with
+  `adbc.redis.rename_rekey=true`,
   which copies every row into a new physical generation. That path is not
   validated for this connector, so the destination refuses Overwrite with it
   as well.

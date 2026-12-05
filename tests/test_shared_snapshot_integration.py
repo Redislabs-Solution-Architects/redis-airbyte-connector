@@ -3,6 +3,7 @@
 from collections import Counter
 from contextlib import closing, contextmanager
 import json
+import logging
 import time
 import uuid
 
@@ -99,6 +100,26 @@ def test_shared_snapshot_keeps_metadata_views_and_all_table_values(snapshot_tabl
     assert "extra" in current[names[1]].json_schema["properties"]
     writer.execute(f"SELECT label FROM {first}")
     assert set(writer.fetchall()) == {('new',)}
+
+
+def test_shared_snapshot_discovers_value_dependent_numeric_views(caplog):
+    # A decimal division takes its type from the values. Drivers that refuse such a column when
+    # ExecuteSchema plans a SELECT that can return rows still describe one with LIMIT 0.
+    config = enterprise_config()
+    base, view = ("airbyte_shared_" + uuid.uuid4().hex[:12] for _ in range(2))
+    with closing(connect(config)) as writer, closing(writer.cursor()) as cursor:
+        cursor.execute(f"CREATE TABLE {quote(base)} (id BIGINT, amount DECIMAL(12,2))")
+        try:
+            cursor.execute(f"INSERT INTO {quote(base)} VALUES (1, 10.00), (2, 1.50)")
+            cursor.execute(f"CREATE VIEW {quote(view)} AS SELECT id, amount / 3 AS third FROM {quote(base)}")
+            shared = {**config, "read_consistency": "shared_snapshot"}
+            with caplog.at_level(logging.WARNING, logger="airbyte"):
+                streams = SourceRedisAdbc().discover(logging.getLogger("airbyte"), shared).streams
+            assert {base, view} <= {stream.name for stream in streams}
+            assert view not in caplog.text
+        finally:
+            cursor.execute(f"DROP VIEW IF EXISTS {quote(view)}")
+            cursor.execute(f"DROP TABLE IF EXISTS {quote(base)}")
 
 
 def test_shared_snapshot_generator_close_releases_binding(snapshot_tables):

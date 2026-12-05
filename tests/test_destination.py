@@ -607,6 +607,54 @@ def test_explicit_non_flex_mode_keeps_overwrite():
     assert b.data[("airbyte", "items")] == [{"id": 1}]
 
 
+def resolved_flex(backend, value):
+    """Report the connection's mode as the driver does; an exception means the option is unknown."""
+    def get_option(key):
+        assert key == "adbc.redis.flex"
+        if isinstance(value, Exception):
+            raise value
+        return value
+    backend.conn.adbc_connection.get_option.side_effect = get_option
+
+
+@pytest.mark.parametrize("options", [{}, {"adbc.redis.flex": "auto"}])
+@pytest.mark.parametrize("modes", [("overwrite",), ("append", "overwrite")])
+def test_detected_flex_refuses_overwrite_before_any_table_or_input(options, modes):
+    w, b = writer(existing=True, database_options=options)
+    resolved_flex(b, "true")
+
+    def inputs():
+        raise AssertionError("Flex Overwrite must be refused before reading input")
+        yield
+
+    with pytest.raises(ConnectorError, match=r"Redis Flex mode \(detected by the driver\).*Use Append") as exc:
+        next(w.write(streams_catalog(*modes), inputs()))
+    assert "No tables were changed" in str(exc.value)
+    b.cursor.adbc_ingest.assert_not_called()
+    b.cursor.execute.assert_not_called()
+    assert b.data == {("airbyte", "items"): ["previous"]}
+
+
+def test_detected_flex_allows_append():
+    w, b = writer()
+    resolved_flex(b, "true")
+    assert [m.state.data["cursor"] for m in w.write(catalog("append"), [record(1), state()])] == [1]
+    assert b.data[("airbyte", "items")] == [{"id": 1}]
+
+
+@pytest.mark.parametrize("value", ["false", None])
+def test_default_mode_or_older_driver_keeps_overwrite(value):
+    from adbc_driver_manager import AdbcStatusCode
+    from adbc_driver_manager.dbapi import ProgrammingError
+
+    w, b = writer(existing=True)
+    # v0.0.32 and earlier report NOT_FOUND for the option; the configured value was checked already.
+    unknown = ProgrammingError("NOT_FOUND: Unknown connection option", status_code=AdbcStatusCode.NOT_FOUND)
+    resolved_flex(b, value if value else unknown)
+    assert len(list(w.write(catalog("overwrite"), [record(1), state()]))) == 1
+    assert b.data[("airbyte", "items")] == [{"id": 1}]
+
+
 def test_destination_cli_spec():
     result = subprocess.run([sys.executable, "-m", "destination_redis_adbc", "spec"], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

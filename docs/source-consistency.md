@@ -61,8 +61,9 @@ table that the unmanaged foreign-index mode adds is unmanaged.
 
 An unmanaged registration in an ordinary schema cannot be detected from
 configuration, and drivers differ on where they refuse it inside a shared view.
-v0.0.32 refuses its GetTableSchema. Driver
-[#820](https://github.com/redis/redis-adbc-driver/pull/820), which fixed
+Drivers without
+[driver #820](https://github.com/redis/redis-adbc-driver/pull/820) refuse its
+GetTableSchema. #820, which fixed
 [#813](https://github.com/redis/redis-adbc-driver/issues/813) and
 [#814](https://github.com/redis/redis-adbc-driver/issues/814), lists and describes
 it but still refuses SELECT and ExecuteSchema with NOT_IMPLEMENTED. #820 also
@@ -74,12 +75,19 @@ unlisted. The direct Redis ADBC source behaves the same with either driver:
   ExecuteSchema, which reads no rows. A table refused with NOT_IMPLEMENTED at
   either step is omitted, and a warning names it. Other failures still fail
   discovery.
-- Read plans every selected stream's exact SELECT with ExecuteSchema while it
+- Read plans every selected stream's SELECT with ExecuteSchema while it
   validates the catalog, before the first query runs. A refusal fails the attempt
   before any record of any stream is emitted, so a managed stream listed first
   cannot emit records ahead of it. The connector reports it as unsupported in a
-  shared snapshot, and driver text is still withheld. The planned SELECT is the
-  one later executed.
+  shared snapshot, and driver text is still withheld. The plan is the SELECT
+  that is later executed, with `LIMIT 0` added.
+
+Planning adds `LIMIT 0` because the type of a value-dependent NUMERIC column,
+such as a decimal division in a view, comes from the rows. Drivers with
+[driver #832](https://github.com/redis/redis-adbc-driver/pull/832) refuse such a
+column in ExecuteSchema when the statement can return rows, but still describe
+a statement that cannot. With `LIMIT 0`, discovery still lists such a view, and
+live and unmanaged tables are still refused.
 
 The source does not plan reads in advance over Flight SQL. It validates each
 selected schema with GetTableSchema only, so the gateway's bundled driver

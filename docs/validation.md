@@ -1,5 +1,68 @@
 # Validation record
 
+## December 4, 2026 compatibility with Redis ADBC v0.0.33
+
+Local checks covered the working tree that prepares the connector for
+[Redis ADBC v0.0.33](https://github.com/redis/redis-adbc-driver/releases/tag/v0.0.33)
+(commit `44424e9dcfc818dd235008509d521b69fc40e1b0`), based on main `6f9a56e`,
+which merged shared-snapshot planning (#35). No pin changed: the bundled driver
+remains v0.0.32, commit `3fada6f51ed30ed7d0c35f8414b8a3e09dd5ced9`, and the
+nightly driver release performs the bump. Both macOS ARM64 libraries were built
+from their release commits with Go 1.27.4 and `MACOSX_DEPLOYMENT_TARGET=15.0`.
+
+Main's connector passed every native integration test against v0.0.33 except
+the driver version assertion, but two driver changes affected it:
+
+- v0.0.33 defaults `adbc.redis.flex` to `auto` and detects Search on Flex when
+  it connects. The destination refused Overwrite only when the option was set
+  to `true`, so a detected Flex database would have reached promotion. The
+  destination now also reads the connection's resolved mode, which v0.0.33
+  reports as `true` or `false`, and refuses Overwrite before any table or input
+  message. v0.0.32 reports the option as NOT_FOUND; the destination then relies
+  on the configured value, as before.
+- v0.0.33's ExecuteSchema refuses value-dependent NUMERIC columns, such as a
+  decimal division in a view, when the statement can return rows. Shared
+  discovery therefore omitted such a view, with a warning that blamed the shared
+  view. Planning now adds `LIMIT 0`, which v0.0.33 still describes. Inside a
+  bound view, `LIMIT 0` plans still succeed for managed tables and the view, and
+  still refuse an unmanaged registration with NotSupportedError, on both drivers.
+
+Observed driver behavior, against a local two-shard Enterprise fixture
+(`redislabs/redis:8.2.0-78.18`) with named-user authentication, trusted TLS,
+Search and QPF 4x. It is a RAM database:
+
+- v0.0.32 rejects `adbc.redis.flex=auto` at connect, and GetOption of the
+  option fails with NOT_FOUND for the default, `false` and `true`.
+- v0.0.33 reports `false` for the default, `auto` and `false`, and `true` for
+  `true`. With Flex mode forced inside the backend only, the destination refused
+  an Overwrite sync after connecting, with the detected-mode message, read no
+  input and created no table.
+- With both drivers, best-effort reads of a view with a decimal division fail
+  with "Query schema changed", because the schema from GetTableSchema differs
+  from the type the rows produce. This is unchanged by this work.
+
+Results:
+
+- Python 3.14.10 on macOS ARM64: 233 non-integration tests passed, 7 of them new
+  destination tests for the detected Flex mode.
+- 17 native integration tests passed with each library, one of them new: shared
+  discovery lists a view with a decimal division without a warning. With the
+  previous planning, the new test failed on v0.0.33. The suites were
+  `tests/test_integration.py`, `tests/test_destination_integration.py`,
+  `tests/test_shared_snapshot_integration.py`, including the real 121-second
+  expiry test, and `tests/test_table_modes_integration.py`. The v0.0.33 run used
+  a copy of the tree with `scripts/driver_release.py`'s bump applied, so its
+  version assertion expected `v0.0.33`.
+- The same bump applied cleanly to this tree and left no `v0.0.32` text in the
+  documents it rewrites.
+- Cleanup left no `airbyte_it:`, probe or `adbc:flex-probe:` keys, and no Search
+  index.
+- Undefined-name lint (ruff 0.17.5) and metadata checks passed.
+
+Nothing was run against Redis Flex, Linux images, Flight SQL, Airbyte
+acceptance, CLI round trips or platform syncs. The nightly driver release
+validates the bump itself.
+
 ## December 4, 2026 shared-snapshot planning for unmanaged registrations
 
 Local checks covered the working tree that plans every native `shared_snapshot`
