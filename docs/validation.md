@@ -3,8 +3,9 @@
 ## December 4, 2026 reads of value-dependent NUMERIC columns
 
 Local checks covered the working tree that lets the source read value-dependent
-NUMERIC columns. It is based on `bf034bf`, the head of the unmerged change that
-prepares the connector for Redis ADBC v0.0.33 (the next entry). No pin changed:
+NUMERIC columns. It was based on `bf034bf`, the head of the change that prepares
+the connector for Redis ADBC v0.0.33 (the next entry), which merged as `0c7937b`
+with the same tree. No pin changed:
 the bundled driver remains v0.0.32, commit
 `3fada6f51ed30ed7d0c35f8414b8a3e09dd5ced9`. Both macOS ARM64 libraries were
 built from their release commits, v0.0.32 and v0.0.33
@@ -62,6 +63,22 @@ Results:
   a copy of the tree whose driver version assertion expected `v0.0.33`.
 - Cleanup left no test or probe tables.
 - Undefined-name lint (ruff 0.17.5) and metadata checks passed.
+
+The source change, commit `d3b38f1` (`00c5249` after rebasing onto `0c7937b`,
+with the same tree), was also checked against unreleased Redis
+ADBC main, commit `948509320516abb12492f680dbc35fc533432504`. It includes driver
+[#857](https://github.com/redis/redis-adbc-driver/issues/857) and was built the
+same way, with version `v0.0.33-94850932`, on a fresh fixture of the same image:
+
+- All 238 non-integration and 19 native integration tests passed. The run used
+  a copy of the tree whose driver version assertion expected
+  `v0.0.33-94850932`.
+- With default options, every type in the table above was the same as v0.0.33's.
+- With `adbc.redis.unconstrained_numeric=NUMERIC(38,16)`, #857's opt-in option,
+  GetTableSchema, ExecuteSchema with and without `LIMIT 0`, and the rows all
+  reported `decimal128(38, 16)`, inside a bound shared view too. Values were
+  rounded to 16 decimal places: 0.01 / 3 read as 0.0033333333333333. Both read
+  modes read the view.
 
 Nothing was run against Redis Flex, Linux images, Flight SQL, Airbyte
 acceptance, CLI round trips or platform syncs.
