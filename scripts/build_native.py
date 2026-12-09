@@ -9,8 +9,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-DRIVER_REF = "798356411409e1f24398e996dff80b35e9d03c87"
-DRIVER_VERSION = "v0.0.34"
+DRIVER_REF = "47040563dd51f3c4b7f18a0b032516d58333ff04"
+DRIVER_VERSION = "v0.0.35"
 GO_VERSION = "1.27.4"
 
 

@@ -3,8 +3,8 @@
 The source integrates the native reusable read view released by
 [driver #365](https://github.com/redis/redis-adbc-driver/issues/365) in
 [v0.0.24](https://github.com/redis/redis-adbc-driver/releases/tag/v0.0.24). The bundled
-driver is now [v0.0.34](https://github.com/redis/redis-adbc-driver/releases/tag/v0.0.34),
-pinned to `798356411409e1f24398e996dff80b35e9d03c87`. This supersedes the November 2
+driver is now [v0.0.35](https://github.com/redis/redis-adbc-driver/releases/tag/v0.0.35),
+pinned to `47040563dd51f3c4b7f18a0b032516d58333ff04`. This supersedes the November 2
 feasibility record: the driver now provides both atomic statement snapshots and
 an explicit connection-scoped shared view. The original connector request was
 [#12](https://github.com/Redislabs-Solution-Architects/redis-airbyte-connector/issues/12).
@@ -162,5 +162,5 @@ Configure Flight username/password and a trusted CA through `database_options`;
 change the bundled native library. See the [gateway contract](https://github.com/redis/redis-apache-arrow-flight/blob/main/docs/shared-read-snapshots.md)
 and this change's [transport qualification](flight-snapshot-validation.md).
 
-See the pinned [upstream API and lifecycle contract](https://github.com/redis/redis-adbc-driver/blob/v0.0.34/docs/shared-read-snapshots.md)
+See the pinned [upstream API and lifecycle contract](https://github.com/redis/redis-adbc-driver/blob/v0.0.35/docs/shared-read-snapshots.md)
 for authority, resource, unsupported-operation and storage details.
