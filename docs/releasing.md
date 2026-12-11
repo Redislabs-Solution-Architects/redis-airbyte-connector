@@ -185,8 +185,8 @@ Airbyte support level or catalog listing.
 
 ## Native builds
 
-Always use the latest stable Redis ADBC release, currently v0.0.35 at
-`47040563dd51f3c4b7f18a0b032516d58333ff04`. Check the upstream latest release
+Always use the latest stable Redis ADBC release, currently v0.0.37 at
+`f6de22047c650e62130c70a86cb414978bb5fec6`. Check the upstream latest release
 before dependency updates or connector releases. Pin its commit and version in
 both `Dockerfile` and `scripts/build_native.py`, update the native integration
 version assertion and README, then rebuild and validate the artifacts. Meet the
