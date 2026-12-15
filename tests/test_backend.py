@@ -563,3 +563,12 @@ def test_flight_snapshot_late_error_releases_without_retry():
     cursor.adbc_cancel.assert_called_once()
     cursor.close.assert_called_once()
     conn.close.assert_called_once()
+
+
+@pytest.mark.parametrize('consistency', ['best_effort', 'shared_snapshot'])
+def test_materialized_views_are_discovered(consistency):
+    row = metadata(name='summary')
+    row['catalog_db_schemas'][0]['db_schema_tables'][0]['table_type'] = 'MATERIALIZED VIEW'
+    source, connection, _ = backend(Reader([]), [row])
+    source.config['read_consistency'] = consistency
+    assert ('public', 'summary') in source.tables(connection)

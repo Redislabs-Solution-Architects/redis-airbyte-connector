@@ -42,8 +42,14 @@ class DestinationRedisAdbc(Destination):
     def check(self, logger, config):
         try:
             self._validate(config)
-            backend = self.backend_factory(config)
+            options = dict(config.get("database_options", {}))
+            if any(source.get("mode") == "live" for source in config.get("table_sources", [])):
+                options["adbc.redis.live_tables"] = "true"
+            backend = self.backend_factory({**config, "database_options": options})
             backend.check()
+            if config.get("table_sources"):
+                # Do not create a managed probe in an application-owned collection.
+                return AirbyteConnectionStatus(status=Status.SUCCEEDED)
             schema = config.get("schema", "airbyte")
             probe = "airbyte_check_" + uuid.uuid4().hex
             with backend.connection() as connection, closing(connection.cursor()) as cursor:

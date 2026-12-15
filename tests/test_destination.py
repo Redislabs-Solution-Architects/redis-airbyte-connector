@@ -660,3 +660,66 @@ def test_destination_cli_spec():
     assert result.returncode == 0, result.stderr
     spec = next(json.loads(line)["spec"] for line in result.stdout.splitlines() if json.loads(line)["type"] == "SPEC")
     assert spec["supported_destination_sync_modes"] == ["append", "overwrite"]
+
+
+@pytest.mark.parametrize('mode,namespace', [('live', 'redis_live'), ('unmanaged', 'airbyte')])
+def test_application_hash_append_sets_options_and_maps_explicit_keys(mode, namespace):
+    source = {'mode': mode, 'prefix': 'app:', 'index': 'app_index', 'key_field': 'redis_key'}
+    config = {**CONFIG, 'schema': namespace, 'table_sources': [{**source, 'schema': namespace, 'table': 'items'}]}
+    b = Backend(config)
+    w = RedisWriter(config, lambda _: b)
+    cat = catalog(properties={'id': {'type': 'integer'}, 'redis_key': {'type': 'string'}})
+    message = record(1)
+    message.record.data['redis_key'] = 'app:1'
+    assert len(list(w.write(cat, [message, state()]))) == 1
+    batch = b.cursor.adbc_ingest.call_args.args[1]
+    assert batch.to_pylist() == [{'id': 1, 'redis_key': 'app:1', '__key': 'app:1'}]
+    options = b.cursor.adbc_statement.set_options.call_args.kwargs
+    assert json.loads(options[f'adbc.redis.ingest.{mode}_source'])['prefix'] == 'app:'
+    assert options[f'adbc.redis.ingest.{"unmanaged" if mode == "live" else "live"}_source'] == ''
+
+
+@pytest.mark.parametrize('mode,namespace', [('live', 'redis_live'), ('unmanaged', 'airbyte')])
+def test_application_hash_overwrite_refused_before_connecting(mode, namespace):
+    w = RedisWriter({'schema': namespace, 'table_sources': [{
+        'schema': namespace, 'table': 'items',
+        'mode': mode, 'prefix': 'app:', 'index': 'idx', 'key_field': 'key',
+    }]}, lambda _: pytest.fail('must not connect'))
+    with pytest.raises(ConnectorError, match='Append only'):
+        list(w.write(catalog('overwrite'), []))
+
+
+def test_live_append_can_generate_keys():
+    config = {**CONFIG, 'schema': 'redis_live', 'table_sources': [
+        {'schema': 'redis_live', 'table': 'items', 'mode': 'live', 'prefix': 'app:'}]}
+    b = Backend(config)
+    w = RedisWriter(config, lambda _: b)
+    list(w.write(catalog(), [record(1)]))
+    assert '__key' not in b.cursor.adbc_ingest.call_args.args[1].schema.names
+    assert not b.cursor.execute.called
+
+
+def test_application_source_options_clear_before_managed_target():
+    config = {'schema': 'redis_live', 'table_sources': [
+        {'schema': 'redis_live', 'table': 'items', 'mode': 'live', 'prefix': 'app:'}]}
+    app = next(iter(plans_for(config, catalog()).values()))
+    managed = next(iter(plans_for(CONFIG, catalog()).values()))
+    cursor = Mock()
+    RedisWriter._source_options(cursor, app)
+    RedisWriter._source_options(cursor, managed)
+    assert cursor.adbc_statement.set_options.call_args.kwargs == {
+        'adbc.redis.ingest.live_source': '', 'adbc.redis.ingest.unmanaged_source': ''}
+
+
+@pytest.mark.parametrize('value', [None, 1, 'other:1'])
+def test_invalid_application_key_never_acknowledges_state(value):
+    config = {**CONFIG, 'schema': 'redis_live', 'table_sources': [
+        {'schema': 'redis_live', 'table': 'items', 'mode': 'live', 'prefix': 'app:', 'key_field': 'key'}]}
+    b = Backend(config)
+    w = RedisWriter(config, lambda _: b)
+    msg = record(1)
+    msg.record.data['key'] = value
+    cat = catalog(properties={'id': {'type': 'integer'}, 'key': {'type': 'string'}})
+    with pytest.raises(ConnectorError):
+        list(w.write(cat, [msg, state()]))
+    assert all(call.args[1].num_rows == 0 for call in b.cursor.adbc_ingest.call_args_list)

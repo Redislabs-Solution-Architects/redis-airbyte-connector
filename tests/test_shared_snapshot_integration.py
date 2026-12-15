@@ -145,3 +145,19 @@ def test_shared_snapshot_expiry_fails_after_partial_emission(snapshot_tables):
         with pytest.raises(ConnectorError):
             list(records)
     assert backend.released
+
+
+@pytest.mark.parametrize('consistency', ['best_effort', 'shared_snapshot'])
+def test_materialized_view_discovery_and_read(snapshot_tables, consistency):
+    config, names, cursor = snapshot_tables
+    name = 'airbyte_mv_' + uuid.uuid4().hex[:12]
+    cursor.execute(f'CREATE MATERIALIZED VIEW {quote(name)} AS SELECT id, label FROM {quote(names[0])}')
+    try:
+        config = {**config, 'read_consistency': consistency}
+        source = SourceRedisAdbc()
+        catalog = catalog_for(source, config, [name])
+        rows = [message.record.data for message in source.read(None, config, catalog)]
+        assert len(rows) == 5
+        assert any(row['label'] == 'old' for row in rows)
+    finally:
+        cursor.execute(f'DROP MATERIALIZED VIEW IF EXISTS {quote(name)}')

@@ -49,6 +49,7 @@ class Plan:
     overwrite: bool
     work_name: str
     backup_name: str
+    source: dict = field(default_factory=dict)
     existed: bool = False
     prepared: bool = False
     promoted: bool = False
@@ -63,6 +64,12 @@ class Plan:
 def plans_for(config, catalog):
     plans = {}
     targets = set()
+    sources = {}
+    for source in config.get("table_sources", []):
+        target = (source["schema"], source["table"])
+        if target in sources:
+            raise ConnectorError("Duplicate table_sources target.")
+        sources[target] = source
     for configured in catalog.streams:
         stream = configured.stream
         key = (stream.namespace or None, stream.name)
@@ -87,6 +94,22 @@ def plans_for(config, catalog):
             # rename_rekey row copy is unvalidated here, so refuse before any
             # connection, table or record rather than after a full load.
             raise ConnectorError(FLEX_OVERWRITE_REFUSAL.format("adbc.redis.flex=true"))
+        source = sources.get((namespace, stream.name), {})
+        if source:
+            if source.get("mode") not in ("live", "unmanaged") or not source.get("prefix"):
+                raise ConnectorError("Table sources require live/unmanaged mode and a nonempty dedicated prefix.")
+            if overwrite:
+                raise ConnectorError("Live and unmanaged destinations support Append only.")
+            if source["mode"] == "live" and namespace != "redis_live":
+                raise ConnectorError("Live destinations require the redis_live schema.")
+            if source["mode"] == "unmanaged" and (not source.get("index") or not source.get("key_field")):
+                raise ConnectorError("Unmanaged destinations require index and key_field.")
+            if source.get("key_field"):
+                key_schema = stream.json_schema.get("properties", {}).get(source["key_field"], {})
+                if key_schema.get("type") != "string" or key_schema.get("format") or key_schema.get("contentEncoding"):
+                    raise ConnectorError("key_field must name a plain string field in the stream schema.")
+        elif namespace == "redis_live":
+            raise ConnectorError("redis_live destinations require an explicit table_sources entry.")
         token = uuid.uuid4().hex
         plans[key] = Plan(
             key,
@@ -96,6 +119,7 @@ def plans_for(config, catalog):
             overwrite,
             f"airbyte_stage_{token}" if overwrite else stream.name,
             f"airbyte_backup_{token}",
+            source=source,
         )
         targets.add((namespace, stream.name))
     return plans
@@ -108,7 +132,11 @@ class RedisWriter:
 
     def write(self, catalog, messages):
         plans = plans_for(self.config, catalog)
-        backend = self.backend_factory({**self.config, "schemas": sorted({p.namespace for p in plans.values()})})
+        options = dict(self.config.get("database_options", {}))
+        if any(p.source.get("mode") == "live" for p in plans.values()):
+            options["adbc.redis.live_tables"] = "true"
+        backend = self.backend_factory({**self.config, "database_options": options,
+                                        "schemas": sorted({p.namespace for p in plans.values()})})
         deferred = any(p.overwrite for p in plans.values())
         buffered_rows = buffered_bytes = state_bytes = 0
         with (
@@ -133,12 +161,14 @@ class RedisWriter:
                                 "Append target schema differs from the catalog; schema evolution requires an explicit migration."
                             )
                 for plan in plans.values():
-                    cursor.execute(f"CREATE SCHEMA IF NOT EXISTS {quote(plan.namespace)}")
+                    self._source_options(cursor, plan)
+                    if plan.namespace != "redis_live":
+                        cursor.execute(f"CREATE SCHEMA IF NOT EXISTS {quote(plan.namespace)}")
                     # Mark before ingest so a failed create still cleans its staging table.
                     plan.prepared = True
                     cursor.adbc_ingest(
                         plan.work_name,
-                        pa.RecordBatch.from_pylist([], schema=plan.converter.arrow_schema),
+                        pa.RecordBatch.from_pylist([], schema=self._ingest_schema(plan)),
                         mode="create" if plan.overwrite else "create_append",
                         db_schema_name=plan.namespace,
                     )
@@ -147,7 +177,8 @@ class RedisWriter:
                     nonlocal buffered_rows, buffered_bytes
                     for plan in plans.values():
                         if plan.rows:
-                            batch = pa.RecordBatch.from_pylist(plan.rows, schema=plan.converter.arrow_schema)
+                            self._source_options(cursor, plan)
+                            batch = pa.RecordBatch.from_pylist(plan.rows, schema=self._ingest_schema(plan))
                             count = cursor.adbc_ingest(
                                 plan.work_name, batch, mode="append", db_schema_name=plan.namespace
                             )
@@ -172,7 +203,14 @@ class RedisWriter:
                             raise ConnectorError("A destination record exceeds max_record_bytes.")
                         if buffered_rows and buffered_bytes + size > self.config.get("max_batch_bytes", 1024 * 1024):
                             flush()
-                        plans[key].rows.append(plans[key].converter.record(record.data))
+                        plan = plans[key]
+                        row = plan.converter.record(record.data)
+                        if key_field := plan.source.get("key_field"):
+                            value = row.get(key_field)
+                            if not isinstance(value, str) or not value.startswith(plan.source["prefix"]):
+                                raise ConnectorError("Destination key must be a non-null string within the configured prefix.")
+                            row["__key"] = value
+                        plan.rows.append(row)
                         buffered_rows += 1
                         buffered_bytes += size
                         if buffered_rows >= self.config.get("batch_size", 1024) or buffered_bytes >= self.config.get(
@@ -223,6 +261,29 @@ class RedisWriter:
                     if plan.overwrite and plan.prepared and not plan.promoted and plan.cleanup_safe:
                         with suppress(Exception):
                             cursor.execute(f"DROP TABLE IF EXISTS {plan.target(plan.work_name)}")
+
+    @staticmethod
+    def _ingest_schema(plan):
+        schema = plan.converter.arrow_schema
+        return schema.append(pa.field("__key", pa.string(), nullable=False)) if plan.source.get("key_field") else schema
+
+    @staticmethod
+    def _source_options(cursor, plan):
+        if not plan.source:
+            cursor.adbc_statement.set_options(**{
+                "adbc.redis.ingest.live_source": "", "adbc.redis.ingest.unmanaged_source": ""})
+            return
+        mode = plan.source["mode"]
+        settings = {key: value for key, value in plan.source.items() if key in ("prefix", "index")}
+        if "encodings" in plan.source:
+            encodings = plan.source["encodings"]
+            if len({item["column"] for item in encodings}) != len(encodings):
+                raise ConnectorError("Duplicate source encoding column.")
+            settings["encodings"] = {item["column"]: item["encoding"] for item in encodings}
+        cursor.adbc_statement.set_options(**{
+            "adbc.redis.ingest.live_source": json.dumps(settings) if mode == "live" else "",
+            "adbc.redis.ingest.unmanaged_source": json.dumps(settings) if mode == "unmanaged" else "",
+        })
 
     @staticmethod
     def _promote(cursor, plans, tables):
