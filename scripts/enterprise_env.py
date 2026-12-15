@@ -125,6 +125,7 @@ def up():
     ROOT.joinpath("secrets").mkdir(mode=0o700, exist_ok=True)
     ROOT.joinpath("secrets").chmod(0o700)
     DIRECTORY.mkdir(mode=0o755, exist_ok=False)
+    save("state.json", {"container": NAME, "network": NAME, "image": IMAGE})
     docker("network", "create", "--label", f"{LABEL}={ROOT}", NAME)
     docker("run", "-d", "--name", NAME, "--network", NAME, "--label", f"{LABEL}={ROOT}",
         "--cap-add", "SYS_RESOURCE", "-p", "127.0.0.1::9443", "-p", "127.0.0.1::12000", IMAGE)
@@ -323,19 +324,28 @@ def e2e(source_image=None, destination_image=None):
 
 
 def down():
-    owned_container()
-    state = json.loads((DIRECTORY / "state.json").read_text())
-    if state.get("flight_container"):
-        info = json.loads(docker("inspect", state["flight_container"]))[0]
-        if info["Config"].get("Labels", {}).get(LABEL) != str(ROOT):
-            raise RuntimeError("Refusing to remove an unowned gateway")
-        docker("rm", "-f", state["flight_container"])
-    docker("rm", "-f", NAME)
-    info = json.loads(docker("network", "inspect", NAME))[0]
-    if info.get("Labels", {}).get(LABEL) != str(ROOT):
-        raise RuntimeError("Refusing to remove a network not owned by this checkout")
-    docker("network", "rm", NAME)
-    shutil.rmtree(DIRECTORY)
+    state_path = DIRECTORY / "state.json"
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    # List first so a missing resource is distinguished from a Docker failure.
+    containers = set(docker("ps", "-a", "--format", "{{.Names}}").splitlines())
+    networks = set(docker("network", "ls", "--format", "{{.Name}}").splitlines())
+    owned = []
+    for name in dict.fromkeys([state.get("flight_container"), NAME]):
+        if name and name in containers:
+            info = json.loads(docker("inspect", name))[0]
+            if info["Config"].get("Labels", {}).get(LABEL) != str(ROOT):
+                raise RuntimeError("Refusing to remove a container not owned by this checkout")
+            owned.append(name)
+    if NAME in networks:
+        info = json.loads(docker("network", "inspect", NAME))[0]
+        if info.get("Labels", {}).get(LABEL) != str(ROOT):
+            raise RuntimeError("Refusing to remove a network not owned by this checkout")
+    for name in owned:
+        docker("rm", "-f", name)
+    if NAME in networks:
+        docker("network", "rm", NAME)
+    if DIRECTORY.exists():
+        shutil.rmtree(DIRECTORY)
     print("Removed this checkout's Enterprise containers, network, and generated secrets.")
 
 

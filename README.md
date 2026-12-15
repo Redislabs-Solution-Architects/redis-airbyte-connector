@@ -58,7 +58,7 @@ container's service name on a shared Docker network.
 
 The native Redis driver is built from commit
 `f6de22047c650e62130c70a86cb414978bb5fec6` (v0.0.37) and bundled in the images and platform wheels. Runtime: Python 3.14.10,
-Airbyte CDK 7.49.0, ADBC manager/Flight SQL 1.13.0, PyArrow 26.0.1.
+Airbyte CDK 7.51.2, ADBC manager/Flight SQL 1.13.0, PyArrow 26.0.1.
 Resolved transitive Python dependencies are pinned in `requirements.lock`;
 base images are pinned by digest. This uses the CDK's JSON/stdio interface; Arrow batches do not pass through
 Airbyte to the destination, and no native Arrow transport or speedup is claimed.
@@ -210,8 +210,29 @@ Each sync reads the current HASH values:
 - Foreign-index columns are inferred from up to 128 sampled HASHes. A HASH
   outside that sample whose value does not fit the inferred type fails the sync.
 
-The destination creates managed tables only. Appending into an existing live
-or unmanaged table is untested and unsupported.
+The destination supports Append to live and unmanaged tables with explicit
+`table_sources` entries identifying each resolved SQL target:
+
+```json
+{
+  "schema": "redis_live",
+  "table_sources": [
+    {"schema": "redis_live", "table": "users", "mode": "live", "prefix": "app:users:"}
+  ]
+}
+```
+
+For unmanaged tables, use their registered SQL schema and set `mode` to
+`unmanaged`, plus `index` and `key_field`. The latter names a plain string field
+in each Airbyte record containing the complete Redis key, including the prefix;
+it is also retained as a public field. Live tables may supply `key_field` or let
+the driver generate keys. New collections require an empty dedicated prefix.
+Existing registrations must match the configured prefix/index/encodings.
+Overwrite is refused for both modes before connecting. Append can partially
+apply on failure; do not blindly replay failed batches. Foreign-index targets
+in `redis_foreign` remain read-only. Connection checks for `table_sources`
+validate connectivity; write permissions and collection compatibility are
+validated when the sync opens its targets.
 
 ## Flight SQL
 

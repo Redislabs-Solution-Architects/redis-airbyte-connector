@@ -266,7 +266,7 @@ class AdbcBackend:
                         if (namespace or "") not in schemas:
                             continue
                         for table in schema["db_schema_tables"] or []:
-                            if table["table_type"].upper() not in ("TABLE", "BASE TABLE", "VIEW"):
+                            if table["table_type"].upper() not in ("TABLE", "BASE TABLE", "VIEW", "MATERIALIZED VIEW"):
                                 continue
                             obj = Table(cat, namespace, table["table_name"])
                             key = (namespace, obj.name)

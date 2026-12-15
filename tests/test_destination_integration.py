@@ -175,3 +175,40 @@ def test_empty_overwrite_and_cancelled_input(destination_config):
     assert [row["id"] for row in read_back(config)] == ["99"]
     assert len(list(destination.write(config, configured("overwrite"), [state(0)]))) == 1
     assert read_back(config) == []
+
+
+@pytest.mark.parametrize('mode', ['live', 'unmanaged'])
+def test_append_application_hash_collection(mode):
+    base = enterprise_config()
+    token = uuid.uuid4().hex[:12]
+    name = 'airbyte_app_' + token
+    namespace = 'redis_live' if mode == 'live' else 'public'
+    prefix = f'airbyte_dest:{token}:'
+    source = {'mode': mode, 'prefix': prefix, 'key_field': 'redis_key'}
+    if mode == 'unmanaged':
+        source['index'] = 'airbyte_dest_idx_' + token
+    config = {**base, 'schema': namespace, 'database_options': {
+        **base.get('database_options', {}), 'adbc.redis.live_tables': 'true'},
+        'table_sources': [{**source, 'schema': namespace, 'table': name}]}
+    cat = configured(properties={'id': {'type': 'integer'}, 'redis_key': {'type': 'string'}})
+    cat.streams[0].stream.name = name
+    destination = DestinationRedisAdbc()
+    from test_table_modes_integration import redis_command
+    try:
+        for n in (1, 2):
+            msg = message(n, redis_key=prefix + str(n))
+            msg.record.stream = name
+            del msg.record.data['amount']
+            assert len(list(destination.write(config, cat, [msg, state(n)]))) == 1
+        with closing(connect(config)) as connection, closing(connection.cursor()) as cursor:
+            cursor.execute(f'SELECT id, redis_key FROM {quote(namespace)}.{quote(name)}')
+            assert sorted(cursor.fetchall()) == [(1, prefix + '1'), (2, prefix + '2')]
+    finally:
+        with closing(connect(config)) as connection, closing(connection.cursor()) as cursor:
+            cursor.execute(f'DROP TABLE IF EXISTS {quote(namespace)}.{quote(name)}')
+        # Unmanaged DROP unregisters but leaves application rows and index intact.
+        if mode == 'unmanaged':
+            redis_command(base, 'FT.DROPINDEX', source['index'], 'DD')
+        else:
+            for n in (1, 2):
+                redis_command(base, 'DEL', prefix + str(n))
