@@ -182,7 +182,9 @@ and Redis clients can keep writing them directly.
 | [Unmanaged registrations](https://github.com/redis/redis-adbc-driver/blob/v0.0.37/docs/unmanaged-tables.md) | Application | None. List the schema the table was registered in, such as `public` | That schema; the table name |
 | [Unmanaged foreign indexes](https://github.com/redis/redis-adbc-driver/blob/v0.0.37/docs/unmanaged-tables.md#register-foreign-indexes) | Application | `"database_options": {"adbc.redis.foreign_indexes": "true", "adbc.redis.foreign_indexes_mode": "unmanaged"}` and `"schemas": ["redis_foreign"]` | `redis_foreign`; the Search index name |
 
-Without these options, `redis_live` and `redis_foreign` discover no streams.
+Native connections use managed schema ownership and default to `public`. Live
+table visibility is opt-in. Explicit `database_options` override those defaults.
+Without the options above, `redis_live` and `redis_foreign` discover no streams.
 Register live collections and unmanaged tables with the driver first. The
 connector never registers, adopts or changes them. Foreign discovery lists the
 database's application Search indexes, including indexes behind unmanaged

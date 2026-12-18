@@ -121,6 +121,11 @@ def _connect(config):
                 raise ConnectorError("Flight SQL shared snapshots require authenticated verified TLS.")
             options["adbc.flight.sql.rpc.with_cookie_middleware"] = "true"
         return flight.connect(config["uri"], db_kwargs=options, autocommit=True)
+    # Keep the connector's public schema and opt-in live visibility independent
+    # of the native driver's SQL defaults.
+    options.setdefault("adbc.redis.default_schema", "public")
+    options.setdefault("adbc.redis.schema_ownership", "managed")
+    options.setdefault("adbc.redis.live_tables", "false")
     options.update({
         "uri": config["uri"],
         "adbc.redis.stream_results": "true",
