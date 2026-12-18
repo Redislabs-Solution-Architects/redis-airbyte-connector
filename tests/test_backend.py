@@ -299,6 +299,22 @@ def test_default_connection_uses_bundled_native_driver(monkeypatch):
     assert args["autocommit"] is True
     assert args["db_kwargs"]["uri"] == CONFIG["uri"]
     assert args["db_kwargs"]["adbc.redis.stream_results"] == "true"
+    assert args["db_kwargs"]["adbc.redis.default_schema"] == "public"
+    assert args["db_kwargs"]["adbc.redis.schema_ownership"] == "managed"
+    assert args["db_kwargs"]["adbc.redis.live_tables"] == "false"
+
+
+def test_native_connection_honors_explicit_schema_options(monkeypatch):
+    manager = Mock()
+    monkeypatch.setattr("source_redis_adbc.backend.dbapi.connect", manager)
+    monkeypatch.setenv("REDIS_ADBC_LIBRARY", "/driver.so")
+    options = {
+        "adbc.redis.default_schema": "redis_live",
+        "adbc.redis.schema_ownership": "live",
+        "adbc.redis.live_tables": "true",
+    }
+    connect({**CONFIG, "database_options": options})
+    assert options.items() <= manager.call_args.kwargs["db_kwargs"].items()
 
 
 def test_missing_native_library_has_actionable_error(monkeypatch):
