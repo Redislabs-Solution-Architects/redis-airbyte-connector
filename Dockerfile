@@ -1,7 +1,7 @@
 # The driver and Python runtime are deliberately pinned independently of main.
 FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS driver
-ARG REDIS_ADBC_REF=f6de22047c650e62130c70a86cb414978bb5fec6
-ARG REDIS_ADBC_VERSION=v0.0.37
+ARG REDIS_ADBC_REF=760d45293660ae0022eb400d08c87057ee900fee
+ARG REDIS_ADBC_VERSION=v0.0.38
 WORKDIR /driver
 RUN git init && git remote add origin https://github.com/redis/redis-adbc-driver.git \
     && git fetch --depth 1 origin ${REDIS_ADBC_REF} && git checkout --detach FETCH_HEAD
@@ -23,7 +23,7 @@ COPY --from=driver /driver/go/build/libadbc_driver_redis.so ./source_redis_adbc/
 COPY --from=driver /driver/LICENSE ./source_redis_adbc/native-LICENSE
 RUN pip install --no-cache-dir --no-build-isolation --no-deps . && useradd --uid 10001 --create-home connector
 USER connector
-LABEL io.airbyte.name=ghcr.io/redislabs-solution-architects/source-redis-adbc io.airbyte.version=0.0.37
+LABEL io.airbyte.name=ghcr.io/redislabs-solution-architects/source-redis-adbc io.airbyte.version=0.0.38
 ENTRYPOINT ["python", "-m", "source_redis_adbc"]
 
 FROM runtime AS test
@@ -39,7 +39,7 @@ FROM runtime AS production
 
 FROM runtime AS destination
 ENV AIRBYTE_ENTRYPOINT="python -m destination_redis_adbc"
-LABEL io.airbyte.name=ghcr.io/redislabs-solution-architects/destination-redis-adbc io.airbyte.version=0.0.37
+LABEL io.airbyte.name=ghcr.io/redislabs-solution-architects/destination-redis-adbc io.airbyte.version=0.0.38
 ENTRYPOINT ["python", "-m", "destination_redis_adbc"]
 
 FROM production AS default-source

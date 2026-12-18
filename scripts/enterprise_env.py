@@ -23,7 +23,7 @@ IDENTITY = hashlib.sha256(str(ROOT).encode()).hexdigest()[:10]
 NAME = "airbyte-enterprise-" + IDENTITY
 LABEL = "io.airbyte.enterprise-test"
 IMAGE = "redislabs/redis:8.2.0-78.18"
-TEST_IMAGE = "source-redis-adbc-enterprise-test:0.0.37"
+TEST_IMAGE = "source-redis-adbc-enterprise-test:0.0.38"
 
 
 class TransientAPIError(RuntimeError):
@@ -309,13 +309,13 @@ def test(source_image=None):
 
 def e2e(source_image=None, destination_image=None):
     verify()
-    image = source_image or "source-redis-adbc-enterprise:0.0.37"
+    image = source_image or "source-redis-adbc-enterprise:0.0.38"
     if not source_image:
         subprocess.run(["docker", "build", "--target", "runtime", "-t", image, str(ROOT)], check=True)
     environment = {**os.environ, "REDIS_ENTERPRISE_CONFIG": str(DIRECTORY / "config.json")}
     subprocess.run([os.sys.executable, str(ROOT / "scripts/e2e.py"), "--source-image", image,
         "--network", NAME, "--tls-directory", str(DIRECTORY)], env=environment, check=True)
-    destination = destination_image or "destination-redis-adbc-enterprise:0.0.37"
+    destination = destination_image or "destination-redis-adbc-enterprise:0.0.38"
     if not destination_image:
         subprocess.run(["docker", "build", "--target", "destination", "-t", destination, str(ROOT)], check=True)
     subprocess.run([os.sys.executable, str(ROOT / "scripts/e2e_redis.py"), "--source-image", image,
