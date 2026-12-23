@@ -95,6 +95,15 @@ configuration, fully consumes the check query, and checks metadata access.
 Set URI `read_timeout` and `write_timeout` to bound blocking Redis operations.
 Use a trusted driver configuration; database options are passed to native code.
 
+For direct Redis connections, the source and destination identify themselves as
+`airbyte` when the native driver supports `adbc.redis.client_integration`.
+Redis `CLIENT LIST` shows the driver, transport and table mode in `lib-name`
+(for example, `adbc-redis(go-redis,managed,airbyte)`) and the driver version in
+`lib-ver`. This requires a driver build with [client identity support](https://github.com/redis/redis-adbc-driver/pull/1205)
+and Redis permission to run [`CLIENT SETINFO`](https://redis.io/docs/latest/commands/client-setinfo/).
+The connector remains compatible with earlier native drivers. For Flight SQL,
+the gateway controls the identity of its Redis connections.
+
 Only selected streams and top-level fields are read. Stream names are table
 names, and Airbyte namespaces are database schemas. An optional exact `catalog`
 resolves duplicate schema/table names across catalogs. SQL identifiers are quoted.

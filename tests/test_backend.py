@@ -2,6 +2,7 @@ from contextlib import closing
 from decimal import Decimal
 from unittest.mock import Mock
 
+from adbc_driver_manager import NotSupportedError
 import pyarrow as pa
 import pytest
 
@@ -279,11 +280,43 @@ def test_connection_modes_share_generic_backend(monkeypatch):
     assert args["autocommit"] is True
     assert args["entrypoint"] == "AdbcDriverRedisInit"
     assert args["db_kwargs"]["adbc.redis.stream_results"] == "true"
+    assert args["db_kwargs"]["adbc.redis.client_integration"] == "airbyte"
     import adbc_driver_flightsql.dbapi as flight
     gateway = Mock()
     monkeypatch.setattr(flight, "connect", gateway)
     connect({"uri": "grpc+tls://localhost:1234", "connection_type": "flight_sql", "database_options": {"username": "test"}})
     gateway.assert_called_once_with("grpc+tls://localhost:1234", db_kwargs={"username": "test"}, autocommit=True)
+
+
+@pytest.mark.parametrize("option, explicit_integration, retries", [
+    ("adbc.redis.client_integration", False, True),
+    ("adbc.redis.client_integration", True, False),
+    ("adbc.redis.stream_results", False, False),
+])
+def test_native_connection_retries_only_when_implicit_integration_is_unsupported(
+    monkeypatch, option, explicit_integration, retries,
+):
+    error = NotSupportedError(f"NOT_IMPLEMENTED: [Redis] Unknown database option '{option}'")
+    connection = Mock()
+    manager = Mock(side_effect=[error, connection])
+    monkeypatch.setattr("source_redis_adbc.backend.dbapi.connect", manager)
+    monkeypatch.setenv("REDIS_ADBC_LIBRARY", "/driver.so")
+    config = dict(CONFIG)
+    if explicit_integration:
+        config["database_options"] = {"adbc.redis.client_integration": "custom"}
+
+    if retries:
+        assert connect(config) is connection
+        first, second = [call.kwargs for call in manager.call_args_list]
+        assert "adbc.redis.client_integration" not in second["db_kwargs"]
+        assert first == {
+            **second, "db_kwargs": {**second["db_kwargs"], "adbc.redis.client_integration": "airbyte"},
+        }
+    else:
+        with pytest.raises(NotSupportedError) as raised:
+            connect(config)
+        assert raised.value is error
+        assert manager.call_count == 1
 
 
 def test_default_connection_uses_bundled_native_driver(monkeypatch):

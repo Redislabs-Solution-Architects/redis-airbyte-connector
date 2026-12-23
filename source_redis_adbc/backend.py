@@ -8,9 +8,13 @@ from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 
 import adbc_driver_manager.dbapi as dbapi
+from adbc_driver_manager import NotSupportedError
 import jsonschema
 
 from .conversion import ConversionError, batch_records, compatible, schema_to_json
+
+
+CLIENT_INTEGRATION_OPTION = "adbc.redis.client_integration"
 
 
 class ConnectorError(RuntimeError):
@@ -131,10 +135,18 @@ def _connect(config):
         "adbc.redis.stream_results": "true",
         "adbc.redis.stream_batch_rows": str(config.get("batch_size", 1024)),
     })
-    return dbapi.connect(
-        driver=driver_path(),
-        entrypoint="AdbcDriverRedisInit", db_kwargs=options, autocommit=True,
-    )
+    native = {"driver": driver_path(), "entrypoint": "AdbcDriverRedisInit", "autocommit": True}
+    try:
+        return dbapi.connect(
+            **native, db_kwargs={CLIENT_INTEGRATION_OPTION: "airbyte", **options},
+        )
+    except NotSupportedError as error:
+        # Older drivers reject the option during database initialization, before dialing Redis.
+        if CLIENT_INTEGRATION_OPTION in options or not str(error).endswith(
+            f"Unknown database option '{CLIENT_INTEGRATION_OPTION}'"
+        ):
+            raise
+        return dbapi.connect(**native, db_kwargs=options)
 
 
 def driver_path():
